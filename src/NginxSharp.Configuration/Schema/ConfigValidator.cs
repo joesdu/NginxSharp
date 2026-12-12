@@ -69,6 +69,8 @@ public static class ConfigValidator
             {
                 "events" => DirectiveContext.Events,
                 "http" => DirectiveContext.Http,
+                "mail" => DirectiveContext.Mail,
+                "server" when context == DirectiveContext.Mail => DirectiveContext.MailServer,
                 "server" => DirectiveContext.Server,
                 "location" => DirectiveContext.Location,
                 "upstream" => DirectiveContext.Upstream,

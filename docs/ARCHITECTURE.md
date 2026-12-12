@@ -43,7 +43,7 @@ NginxSharp.slnx
 
 ## 3. 配置层（NginxSharp.Configuration）
 
-配置输入与 nginx 语法解析之间通过 `IConfigFormat` 隔离。格式适配器只负责把外部文本转换成统一的 `ConfigBlock` 指令树；`ConfigLoader` 继续统一负责文件读取、include 展开、源文件追踪、校验和诊断。内置 `NginxConfigFormat` 保持现有 `.conf` / `mime.types` 行为，后续 JSON、TOML 或其他格式可以通过 `CanParse(path)` 注册到同一入口，而不让编译器和服务器依赖具体序列化库。
+`IConfigFormat` 将外部文本转换成统一的 `ConfigBlock` 指令树；`ConfigLoader` 负责文件读取、include 展开、源文件追踪、校验和诊断。每个文件先匹配调用方注册的适配器，再由 `JsonConfigFormat` 处理 `.json` 和 `.jsonc`，其余文件使用 `NginxConfigFormat`。`Utf8JsonReader` 直接构建指令树，仅对 `.jsonc` 跳过注释，不拼接 nginx 文本，也不依赖反射序列化。
 
 格式适配器的边界：
 

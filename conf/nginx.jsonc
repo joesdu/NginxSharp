@@ -1,0 +1,69 @@
+{
+  "events": {},
+  "http": {
+    // 相对于本配置文件所在目录加载 nginx 格式的 MIME 类型表。
+    "include": "mime.types",
+    "default_type": "application/octet-stream",
+    "server_tokens": "Apple", // 所有站点默认使用此 Server 标识。
+    // 已知长度不足 50 KiB 的响应不压缩。HTML 默认包含在压缩类型中。
+    "gzip": true,
+    "gzip_buffers": [ 32, "4k" ], // 仅兼容 nginx 语法，不改变实际缓冲区。
+    "gzip_comp_level": 7,
+    "gzip_min_length": "50k",
+    "gzip_http_version": "1.1",
+    "gzip_types": [
+      "text/plain",
+      "text/css",
+      "application/json",
+      "application/javascript",
+      "application/x-javascript",
+      "text/xml",
+      "application/xml",
+      "application/xml+rss",
+      "text/javascript"
+    ],
+    "gzip_disable": "MSIE [1-6]\\.",
+    "gzip_vary": true,
+    // 仅 HTTPS 返回 HSTS。确认所有子域名均支持 HTTPS 后再考虑 includeSubDomains 和 preload。
+    "map": {
+      "$args": [ "$scheme", "$hsts_value" ],
+      "default": "",
+      "https": "max-age=63072000"
+    },
+    // always 让错误响应也带上安全头。下层若另设 add_header，需重新声明要保留的头。
+    "$directives": [
+      // Linux：按需取消注释，加载额外站点。
+      { "include": "/etc/nginxsharp/conf.d/*.conf" },
+      { "include": "/etc/nginxsharp/sites-enabled/*" },
+      { "add_header": [ "X-Content-Type-Options", "nosniff", "always" ] },
+      { "add_header": [ "X-XSS-Protection", "1; mode=block", "always" ] },
+      { "add_header": [ "X-Frame-Options", "SAMEORIGIN", "always" ] },
+      { "add_header": [ "Strict-Transport-Security", "$hsts_value", "always" ] },
+      { "add_header": [ "Referrer-Policy", "origin", "always" ] },
+      { "add_header": [ "X-Download-Options", "noopen", "always" ] },
+      { "add_header": [ "X-Permitted-Cross-Domain-Policies", "none", "always" ] }
+    ],
+    "server": {
+      "listen": "127.0.0.1:8080",
+      "server_name": "localhost",
+      "root": "html",
+      /* 用 $directives 按顺序声明多个 location。
+         $args 是块参数，数组中的每一项对应一个参数。 */
+      "$directives": [
+        {
+          "location": {
+            "$args": [ "=", "/health" ],
+            "default_type": "text/plain",
+            "return": [ 200, "ok" ]
+          }
+        },
+        {
+          "location": {
+            "$args": "/",
+            "index": [ "index.html", "index.htm" ]
+          }
+        }
+      ]
+    }
+  }
+}

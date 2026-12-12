@@ -87,6 +87,8 @@ public sealed class RuntimeConfig : IAsyncDisposable
 
     public HttpConfig? Http { get; init; }
 
+    internal IReadOnlyList<Mail.MailSettings> MailServers { get; init; } = [];
+
     public required AccessLogManager AccessLogs { get; init; }
 
     public required IReadOnlyList<ConfigDiagnostic> Diagnostics { get; init; }
@@ -101,6 +103,13 @@ public sealed class RuntimeConfig : IAsyncDisposable
     {
         await AccessLogs.DisposeAsync();
         Clients.Dispose();
+        foreach (var server in MailServers)
+        {
+            if (server.Tls is { } tls)
+            {
+                foreach (var certificate in tls.Certificates) certificate.Dispose();
+            }
+        }
         if (!ReferenceEquals(ErrorLog, ErrorLog.Console))
         {
             ErrorLog.Dispose();

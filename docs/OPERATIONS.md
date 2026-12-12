@@ -12,6 +12,16 @@ nginxsharp -p C:\sites\example -c conf\nginx.conf
 
 `-c` 相对于 prefix 解析；默认值是 `conf/nginx.conf`。默认静态文件目录由配置中的 `root` 决定。
 
+### JSON 和 JSONC 配置
+
+需要注释时使用 `-c conf\nginx.jsonc`。`.jsonc` 允许 `//` 单行注释和 `/* ... */` 块注释，`.json` 保持严格格式。两种格式均不允许尾逗号。
+
+在仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json -t`，去掉 `-t` 启动示例。访问 `http://127.0.0.1:8080/health` 返回 `ok`，首页使用 `html/index.html`。重载时沿用 `-p . -c conf\nginx.json -s reload`。
+
+- 主文件与每个 `include` 按扩展名独立选择格式，`.json` 和 `.jsonc` 不区分大小写。其他文件默认使用 nginx 语法。`-g` 仍使用 nginx 指令，`-T` 按加载顺序显示各文件原文（含注释）。
+- 键是指令名，字符串为一个完整参数，不按空格拆分。数字保留文本形式，布尔值映射到 `on` / `off`，多个参数使用数组，无参指令用 `[]`。
+- 对象表示块，`$args` 给出块参数，例如 `"location": {"$args": "/", "return": [200, "hello $host"]}`。重复的 `server`、`location`、`add_header` 等用 `$directives` 数组按顺序排列，文件顶层也可直接使用指令对象数组。禁止重复 JSON 键和 `null`。
+
 ## 2. 配置生命周期
 
 修改配置后，先在目标 prefix 中检查：
@@ -144,6 +154,23 @@ http {
 - `proxy_cache_path` 仅以路径标识内存区，支持 `keys_zone`、`max_size`、`inactive`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应，每区上限 64 MiB / 4096 条，每响应 1 MiB；不提供磁盘缓存，重载清空。登录、用户数据及流式业务应显式关闭缓存。
 - 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。响应缓冲使用 64 KiB 内存阈值，暂存至 1 MiB 后转流式；SSE 和 `X-Accel-Buffering: no` 直接流式。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size` 并预留临时目录空间，关闭缓冲时不要依赖请求重放。缓冲开关不表示全部 nginx 临时文件参数已实现。
 - 使用独立 `nginxsharp.service`，不要停用 `nginx.service`。`error_log stderr notice` 配合 systemd 的 journal 输出；为 fail2ban 单独检查 `journalmatch = _SYSTEMD_UNIT=nginxsharp.service` 和实际日志格式，或单独配置文件日志。先离线核对匹配结果和被识别的 IP，禁止在代理地址被当成用户时启用封禁。核对 Xray 单元依赖、证书权限、配置重载和回滚后再计划切流。
+
+## 邮件代理（自 v0.1.3 起）
+
+`mail` 和 `http` 同属顶层，可独立或同时运行。默认站点不开放邮件端口。独立示例 `conf\mail.example.conf`：
+
+```powershell
+nginxsharp -t -c conf\mail.example.conf
+nginxsharp -c conf\mail.example.conf
+```
+
+示例需要自行部署 `127.0.0.1:19000/auth` 认证服务和独立邮件后端。它不是邮箱存储或投递服务。`-t` 不会连接认证服务。与其他实例并行时使用独立 prefix 和 PID。
+
+- `auth_http` 为 GET，携带 `Auth-Method: plain`、`Auth-Protocol`、`Client-IP`、`Auth-Login-Attempt` 和经百分号编码的 `Auth-User`、`Auth-Pass`。认证端按 UTF-8 解码一次，禁止记录这些请求头；仅允许回环 HTTP 或证书有效的 HTTPS，不跟随重定向。
+- 成功须返回 HTTP 200 和 `Auth-Status: OK`、`Auth-Server: 127.0.0.1`、`Auth-Port: <后端端口>`，后端限回环 IP、明文协议、不同于入口端口。不支持凭据改写。失败拒绝并断开。不得将认证结果指向代理自身。
+- 客户端支持 POP3 USER/PASS、IMAP LOGIN、SMTP 经 EHLO 后 AUTH，亦支持 SASL PLAIN/LOGIN。POP3/IMAP 向后端登录；SMTP 默认使用可信本机中继，`proxy_smtp_auth on` 要求上游 AUTH PLAIN 成功。不支持匿名 SMTP 投递。
+- 明文仅允许回环地址。外部客户端必须使用隐式 TLS，例如在 `mail` 中配置 `ssl_certificate mail.crt; ssl_certificate_key mail.key;`，在对应 `server` 用 `listen 993 ssl; protocol imap;`。不支持 STARTTLS/STLS。能力声明需与后端一致。
+- `timeout` 控制登录阶段，`auth_http_timeout` 限制认证请求，`proxy_timeout` 为双向转发空闲超时。最多 512 个并发会话，登录行限 8 KiB。相同监听地址重载仅影响新连接，改变地址或停服将断开已有会话。
 
 ## 8. 发布
 

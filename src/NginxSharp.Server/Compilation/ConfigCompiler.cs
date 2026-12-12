@@ -49,7 +49,7 @@ public sealed partial class ConfigCompiler
     private RuntimeConfig Compile()
     {
         var root = _doc.Root;
-        foreach (var name in (string[])["http", "events"])
+        foreach (var name in (string[])["http", "events", "mail"])
         {
             if (root.All(name).Skip(1).FirstOrDefault() is { } dup)
             {
@@ -64,9 +64,11 @@ public sealed partial class ConfigCompiler
 
         _accessLogs = new AccessLogManager(_options.OpenLogs);
         HttpConfig? http = null;
+        IReadOnlyList<Mail.MailSettings> mail;
         try
         {
             http = root.First("http") is { } httpDirective ? CompileHttp(httpDirective.Block!) : null;
+            mail = root.First("mail") is { } m ? CompileMail(m, http) : [];
             _upstreams ??= new UpstreamResolver(new Dictionary<string, UpstreamGroup>());
         }
         catch
@@ -83,6 +85,7 @@ public sealed partial class ConfigCompiler
             ErrorLogs = errorLogs,
             ShutdownTimeout = shutdown,
             Http = http,
+            MailServers = mail,
             AccessLogs = _accessLogs,
             Upstreams = _upstreams,
             Diagnostics = _diagnostics,

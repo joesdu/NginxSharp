@@ -5,7 +5,7 @@
 
 NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法的 Web 服务器。它面向无法安装原生 nginx、需要纯 .NET 部署，或希望在 Windows 与 Linux 上复用现有 `nginx.conf` 的场景。
 
-> 当前版本为早期开发版本（0.1.2）。支持明文 HTTP/2 prior knowledge；HTTP/3 需要 TLS、QUIC 和目标平台支持。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
+> 当前版本为早期开发版本（0.1.3）。支持明文 HTTP/2 prior knowledge；HTTP/3 需要 TLS、QUIC 和目标平台支持。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
 
 [English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [开发计划](docs/ROADMAP.md)
 
@@ -48,6 +48,12 @@ dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o ar
 
 也可以显式指定参数：`-r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size`。Native AOT 目标包括 `linux-x64`、`linux-arm64`、`linux-musl-x64`、`linux-musl-arm64`、`win-x64`、`win-arm64`、`osx-x64` 和 `osx-arm64`。它会生成不依赖 .NET Runtime 的单文件；详见 [操作说明](docs/OPERATIONS.md)。
 
+### JSON 和 JSONC 配置
+
+需要注释时，请使用[带注释的 JSONC 样例](conf/nginx.jsonc)，启动参数改为 `-c conf\nginx.jsonc`。
+
+从仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json`，访问 `http://127.0.0.1:8080/health`。参见 [JSON 样例](conf/nginx.json) 和 [配置规则](docs/OPERATIONS.md)。
+
 ### 启动默认站点
 
 ```powershell
@@ -78,6 +84,10 @@ nginxsharp -V
 - `src/NginxSharp.Cli`：nginx 风格命令行
 - `tests/NginxSharp.Tests`：单元和集成测试
 - `conf/`、`html/`：默认配置与示例站点
+
+## 邮件代理
+
+参见[回环邮件代理示例](conf/mail.example.conf)与[认证服务要求](docs/OPERATIONS.md)。需要独立认证服务和本机邮件后端；外部监听要求隐式 TLS。
 
 ## 参与贡献
 

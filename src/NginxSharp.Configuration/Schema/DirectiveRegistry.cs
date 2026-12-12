@@ -15,6 +15,8 @@ public enum DirectiveContext
     LocationIf = 1 << 6,
     Upstream = 1 << 7,
     LimitExcept = 1 << 8,
+    Mail = 1 << 9,
+    MailServer = 1 << 10,
     Any = int.MaxValue,
 }
 
@@ -123,7 +125,25 @@ public static class DirectiveRegistry
         Block("events", M, 0, 0);
         Block("http", M, 0, 0);
         Block("stream", M, 0, 0, raw: true, support: DirectiveSupport.Unsupported);
-        Block("mail", M, 0, 0, raw: true, support: DirectiveSupport.Unsupported);
+        const DirectiveContext mailServer = DirectiveContext.MailServer;
+        const DirectiveContext mail = DirectiveContext.Mail | mailServer;
+        Block("mail", M, 0, 0);
+        Block("server", DirectiveContext.Mail, 0, 0);
+        Add("listen", mailServer, 1, 2, repeat: true);
+        Add("protocol", mailServer, 1, 1);
+        Add("server_name", mail, 1, 1);
+        Add("auth_http", mail, 1, 1);
+        Add("auth_http_timeout", mail, 1, 1);
+        Add("timeout", mail, 1, 1);
+        Add("proxy_timeout", mail, 1, 1);
+        Flag("proxy", mail);
+        Flag("proxy_smtp_auth", mail);
+        Add("pop3_capabilities", mail, 1, More);
+        Add("imap_capabilities", mail, 1, More);
+        Add("smtp_capabilities", mail, 1, More);
+        Add("ssl_certificate", mail, 1, 1);
+        Add("ssl_certificate_key", mail, 1, 1);
+        Add("ssl_protocols", mail, 1, More);
 
         // events
         NoOp("worker_connections", E, 1, 1);

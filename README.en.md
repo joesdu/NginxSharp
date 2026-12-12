@@ -5,7 +5,7 @@
 
 NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-style configuration. It is intended for environments where native nginx cannot be installed, for pure-.NET deployments, and for reusing existing `nginx.conf` files on Windows or Linux.
 
-> This is an early development release (0.1.2). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
+> This is an early development release (0.1.3). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
 
 [中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Roadmap](docs/ROADMAP.md)
 
@@ -48,6 +48,12 @@ dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o ar
 
 You can also pass `-r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size` explicitly. Supported Native AOT targets are `linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `win-x64`, `win-arm64`, `osx-x64`, and `osx-arm64`. Native AOT produces a single file without a .NET Runtime dependency. See the [operations manual](docs/OPERATIONS.md).
 
+### JSON and JSONC configuration
+
+For comments, use the [annotated JSONC example](conf/nginx.jsonc) with `-c conf\nginx.jsonc`.
+
+From the repository root, run `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json` and visit `http://127.0.0.1:8080/health`. See the [JSON example](conf/nginx.json) and [format guide](docs/OPERATIONS.md).
+
 ### Run the default site
 
 ```powershell
@@ -78,6 +84,10 @@ See [docs/OPERATIONS.md](docs/OPERATIONS.md) for startup, reload, logging, TLS, 
 - `src/NginxSharp.Cli`: nginx-style command line
 - `tests/NginxSharp.Tests`: unit and integration tests
 - `conf/`, `html/`: default configuration and sample site
+
+## Mail proxy
+
+See the [loopback example](conf/mail.example.conf) and [authentication requirements](docs/OPERATIONS.md). A separate authentication service and local mail backend are required. External listeners require implicit TLS.
 
 ## Contributing
 

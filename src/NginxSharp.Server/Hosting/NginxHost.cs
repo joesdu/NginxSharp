@@ -32,6 +32,7 @@ public sealed class NginxHost : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ConfigHolder? _holder;
     private WebApplication? _app;
+    private Mail.MailHost? _mail;
     private List<Binding> _bindings = [];
 
     /// <param name="loader">Loads and compiles the configuration from disk (used on reload).</param>
@@ -51,7 +52,8 @@ public sealed class NginxHost : IAsyncDisposable
         {
             _holder = new ConfigHolder(config);
             await StartAppAsync(config, cancellationToken);
-            config.ErrorLog.Log(DiagnosticLevel.Notice, $"{Modules.HeadersFilter.ProductName}/{Modules.HeadersFilter.ProductVersion} started, listening on {string.Join(", ", _bindings)}");
+            var endpoints = _bindings.Select(b => b.ToString()).Concat(config.MailServers.Select(m => $"{m.Protocol}:{m.Endpoint}"));
+            config.ErrorLog.Log(DiagnosticLevel.Notice, $"{Modules.HeadersFilter.ProductName}/{Modules.HeadersFilter.ProductVersion} started, listening on {string.Join(", ", endpoints)}");
         }
         finally
         {
@@ -86,7 +88,8 @@ public sealed class NginxHost : IAsyncDisposable
             }
 
             var bindings = ComputeBindings(next);
-            if (bindings.SequenceEqual(_bindings))
+            if (bindings.SequenceEqual(_bindings) &&
+                old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)))
             {
                 _holder!.Current = next;
             }
@@ -211,6 +214,30 @@ public sealed class NginxHost : IAsyncDisposable
     private async Task StartAppAsync(RuntimeConfig config, CancellationToken cancellationToken)
     {
         var bindings = ComputeBindings(config);
+        try
+        {
+            if (config.MailServers.Count > 0)
+            {
+                _mail = new Mail.MailHost(() => Current);
+                _mail.Start();
+            }
+
+            if (bindings.Count > 0 || _mail is null)
+            {
+                await StartHttpAsync(config, bindings, cancellationToken);
+            }
+
+            _bindings = bindings;
+        }
+        catch
+        {
+            await StopAppAsync(TimeSpan.FromSeconds(1));
+            throw;
+        }
+    }
+
+    private async Task StartHttpAsync(RuntimeConfig config, List<Binding> bindings, CancellationToken cancellationToken)
+    {
         var http = config.Http;
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = config.Paths.Prefix });
         builder.Logging.ClearProviders();
@@ -306,9 +333,8 @@ public sealed class NginxHost : IAsyncDisposable
         var app = builder.Build();
         var dispatcher = new RequestDispatcher(_holder!);
         app.Run(dispatcher.HandleAsync);
-        await app.StartAsync(cancellationToken);
         _app = app;
-        _bindings = bindings;
+        await app.StartAsync(cancellationToken);
     }
 
     private static Routing.ListenGroup? FindGroup(HttpConfig http, EndPoint? local, Binding binding)
@@ -338,6 +364,12 @@ public sealed class NginxHost : IAsyncDisposable
 
     private async Task StopAppAsync(TimeSpan timeout)
     {
+        if (_mail is { } mail)
+        {
+            _mail = null;
+            await mail.StopAsync();
+        }
+
         var app = _app;
         _app = null;
         if (app is null)

@@ -37,7 +37,7 @@ public sealed class ConfigLoader
     {
         var fullMain = Path.GetFullPath(mainFile, prefix);
         var confPrefix = Path.GetDirectoryName(fullMain) ?? prefix;
-        var formatList = formats?.ToArray() ?? [NginxConfigFormat.Instance];
+        var formatList = formats?.ToArray() ?? [];
         var state = new LoadState(confPrefix, formatList);
 
         var root = state.ParseFile(fullMain, null, 0);
@@ -66,7 +66,7 @@ public sealed class ConfigLoader
 
     private sealed class LoadState(string confPrefix, IReadOnlyList<IConfigFormat> formats)
     {
-        private readonly HashSet<string> _stack = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        private readonly HashSet<string> _stack = [with(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
 
         public List<ConfigSourceFile> Files { get; } = [];
 
@@ -92,7 +92,8 @@ public sealed class ConfigLoader
             Files.Add(new ConfigSourceFile(path, text));
             try
             {
-                var format = formats.FirstOrDefault(x => x.CanParse(path)) ?? NginxConfigFormat.Instance;
+                IConfigFormat format = formats.FirstOrDefault(x => x.CanParse(path))
+                    ?? (JsonConfigFormat.Instance.CanParse(path) ? JsonConfigFormat.Instance : NginxConfigFormat.Instance);
                 return ExpandIncludes(format.Parse(text, path), depth);
             }
             finally
@@ -162,7 +163,7 @@ public sealed class ConfigLoader
             {
                 var part = parts[i];
                 var last = i == parts.Length - 1;
-                current = current.SelectMany(dir =>
+                current = [.. current.SelectMany(dir =>
                 {
                     if (part.IndexOfAny(['*', '?']) < 0)
                     {
@@ -170,13 +171,7 @@ public sealed class ConfigLoader
                         return last ? (File.Exists(next) ? [next] : []) : (Directory.Exists(next) ? [next] : (IEnumerable<string>)[]);
                     }
 
-                    if (!Directory.Exists(dir))
-                    {
-                        return [];
-                    }
-
-                    return last ? Directory.GetFiles(dir, part) : Directory.GetDirectories(dir, part);
-                }).Order(StringComparer.Ordinal).ToList();
+                    return !Directory.Exists(dir) ? [] : (IEnumerable<string>)(last ? Directory.GetFiles(dir, part) : Directory.GetDirectories(dir, part)); }).Order(StringComparer.Ordinal)];
             }
             return current;
         }
