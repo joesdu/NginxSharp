@@ -76,7 +76,18 @@ jobs:
         run: |
           $base = 'nginxsharp-${{ matrix.rid }}'
           if ($IsWindows) {
-            Compress-Archive -Path artifacts/native/nginxsharp.exe,artifacts/native/conf,artifacts/native/html,LICENSE -DestinationPath "$base.zip"
+            # Ship the matching .NET runtime's Schannel build, not a second TLS provider.
+            if (!(Test-Path artifacts/native/msquic.dll)) {
+              $runtime = dotnet --list-runtimes | Where-Object { $_ -match '^Microsoft.NETCore.App 11\.0\.\d+ ' } | Select-Object -Last 1
+              if ($runtime -notmatch '^Microsoft.NETCore.App (\S+) \[(.+)\]') { throw 'Missing .NET 11 runtime' }
+              Copy-Item (Join-Path $Matches[2] $Matches[1] 'msquic.dll') artifacts/native/msquic.dll
+            }
+            $pe = [IO.File]::ReadAllBytes((Resolve-Path artifacts/native/msquic.dll).Path)
+            $machine = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe, 60) + 4)
+            if ($machine -ne @{'win-x64'=0x8664; 'win-arm64'=0xaa64}['${{ matrix.rid }}']) {
+              throw 'Wrong MsQuic architecture'
+            }
+            Compress-Archive -Path artifacts/native/nginxsharp.exe,artifacts/native/msquic.dll,artifacts/native/conf,artifacts/native/html,LICENSE -DestinationPath "$base.zip"
           } else {
             tar -czf "$base.tar.gz" LICENSE -C artifacts/native nginxsharp conf html
           }
