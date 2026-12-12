@@ -23,10 +23,10 @@ public sealed class LocationTree
     public LocationTree(IReadOnlyList<LocationConfig> locations, bool caseInsensitive)
     {
         _comparison = caseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        _exact = new Dictionary<string, LocationConfig>(caseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var l in locations.Where(l => l.Kind == LocationKind.Exact))
+        _exact = [with(caseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
+        foreach (LocationConfig? l in locations.Where(l => l.Kind == LocationKind.Exact))
         {
-            _exact.TryAdd(l.Pattern, l);
+            _ = _exact.TryAdd(l.Pattern, l);
         }
 
         _prefix = [.. locations.Where(l => l.Kind is LocationKind.Prefix or LocationKind.PrefixNoRegex).OrderByDescending(l => l.Pattern.Length)];
@@ -40,13 +40,13 @@ public sealed class LocationTree
 
     public LocationMatch Find(string uri)
     {
-        if (_exact.TryGetValue(uri, out var exact))
+        if (_exact.TryGetValue(uri, out LocationConfig? exact))
         {
             return new LocationMatch(exact, null, true);
         }
 
         LocationConfig? found = null;
-        foreach (var p in _prefix)
+        foreach (LocationConfig p in _prefix)
         {
             if (uri.StartsWith(p.Pattern, _comparison))
             {
@@ -55,13 +55,13 @@ public sealed class LocationTree
             }
         }
 
-        var noRegex = false;
+        bool noRegex = false;
         if (found is not null)
         {
             noRegex = found.Kind == LocationKind.PrefixNoRegex;
             if (found.Nested is { IsEmpty: false } nested)
             {
-                var inner = nested.Find(uri);
+                LocationMatch inner = nested.Find(uri);
                 if (inner.Final)
                 {
                     return inner;
@@ -73,9 +73,9 @@ public sealed class LocationTree
 
         if (!noRegex)
         {
-            foreach (var r in _regex)
+            foreach (LocationConfig r in _regex)
             {
-                var match = r.Regex!.Match(uri);
+                Match match = r.Regex!.Match(uri);
                 if (match.Success)
                 {
                     return new LocationMatch(r, match, true);
@@ -92,7 +92,7 @@ public sealed class LocationTree
     /// </summary>
     public bool NeedsAutoRedirect(string uri)
     {
-        var withSlash = uri + "/";
+        string withSlash = uri + "/";
         return _prefix.Any(p => p.Proxy is not null && string.Equals(p.Pattern, withSlash, _comparison));
     }
 }

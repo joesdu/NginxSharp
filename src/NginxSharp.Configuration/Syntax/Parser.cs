@@ -10,7 +10,7 @@ internal sealed class Parser(Lexer lexer, Func<Directive, IReadOnlyList<Directiv
         List<Directive> directives = [];
         while (true)
         {
-            var token = lexer.Next();
+            Token token = lexer.Next();
             switch (token.Kind)
             {
                 case TokenKind.Eof when topLevel:
@@ -27,7 +27,7 @@ internal sealed class Parser(Lexer lexer, Func<Directive, IReadOnlyList<Directiv
                     throw Error("unexpected \"{\"", token.Line);
             }
 
-            var directive = ParseDirective(token);
+            Directive directive = ParseDirective(token);
             if (directive.Name == "include" && !directive.IsBlock && includeHandler is not null)
             {
                 directives.AddRange(includeHandler(directive));
@@ -45,7 +45,7 @@ internal sealed class Parser(Lexer lexer, Func<Directive, IReadOnlyList<Directiv
         List<bool> quoted = [];
         while (true)
         {
-            var token = lexer.Next();
+            Token token = lexer.Next();
             switch (token.Kind)
             {
                 case TokenKind.Word:

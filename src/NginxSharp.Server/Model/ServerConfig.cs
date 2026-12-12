@@ -18,12 +18,15 @@ public sealed record ListenOptions(IPAddress? Address, int Port, string? UnixPat
 
     public bool IsWildcard => UnixPath is null && (Address is null || Address.Equals(IPAddress.Any) || Address.Equals(IPAddress.IPv6Any));
 
-    public static string FormatAddress(IPAddress? address) => address switch
+    public static string FormatAddress(IPAddress? address)
     {
-        null => "*",
-        { AddressFamily: System.Net.Sockets.AddressFamily.InterNetworkV6 } => $"[{address}]",
-        _ => address.ToString(),
-    };
+        return address switch
+        {
+            null => "*",
+            { AddressFamily: System.Net.Sockets.AddressFamily.InterNetworkV6 } => $"[{address}]",
+            _ => address.ToString(),
+        };
+    }
 }
 
 public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols);
@@ -42,7 +45,7 @@ public sealed class ServerConfig
 
     public LocationTree Locations { get; set; } = LocationTree.Empty;
 
-    public Dictionary<string, LocationConfig> Named { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, LocationConfig> Named { get; } = [with(StringComparer.Ordinal)];
 
     /// <summary>Server-level configuration used when no location matches.</summary>
     public LocationConfig DefaultLocation { get; set; } = null!;

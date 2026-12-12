@@ -57,12 +57,12 @@ public sealed class UpstreamClients : IDisposable
 
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
-        var options = context.InitialRequestMessage.Options;
-        var timeout = options.TryGetValue(ConnectTimeoutKey, out var t) ? t : TimeSpan.FromSeconds(60);
+        HttpRequestOptions options = context.InitialRequestMessage.Options;
+        TimeSpan timeout = options.TryGetValue(ConnectTimeoutKey, out TimeSpan t) ? t : TimeSpan.FromSeconds(60);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        var started = Stopwatch.GetTimestamp();
+        long started = Stopwatch.GetTimestamp();
         try
         {
             await socket.ConnectAsync(context.DnsEndPoint, cts.Token);
@@ -78,7 +78,7 @@ public sealed class UpstreamClients : IDisposable
             throw;
         }
 
-        if (options.TryGetValue(ConnectedKey, out var connected))
+        if (options.TryGetValue(ConnectedKey, out Action<TimeSpan>? connected))
         {
             connected(Stopwatch.GetElapsedTime(started));
         }

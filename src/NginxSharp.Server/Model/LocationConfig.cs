@@ -163,14 +163,17 @@ public sealed class LocationConfig
 
     public bool IsRegex => Kind is LocationKind.Regex or LocationKind.RegexCaseless;
 
-    public override string ToString() => Kind switch
+    public override string ToString()
     {
-        LocationKind.Exact => $"location = {Pattern}",
-        LocationKind.PrefixNoRegex => $"location ^~ {Pattern}",
-        LocationKind.Regex => $"location ~ {Pattern}",
-        LocationKind.RegexCaseless => $"location ~* {Pattern}",
-        LocationKind.Server => "server",
-        LocationKind.If => "if",
-        _ => $"location {Pattern}",
-    };
+        return Kind switch
+        {
+            LocationKind.Exact => $"location = {Pattern}",
+            LocationKind.PrefixNoRegex => $"location ^~ {Pattern}",
+            LocationKind.Regex => $"location ~ {Pattern}",
+            LocationKind.RegexCaseless => $"location ~* {Pattern}",
+            LocationKind.Server => "server",
+            LocationKind.If => "if",
+            _ => $"location {Pattern}",
+        };
+    }
 }

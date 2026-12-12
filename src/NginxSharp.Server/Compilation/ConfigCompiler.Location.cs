@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using NginxSharp.Configuration;
@@ -18,16 +17,16 @@ public sealed partial class ConfigCompiler
 {
     private static readonly string[] DefaultCharsetTypes = ["text/html", "text/xml", "text/plain", "text/vnd.wap.wml", "application/javascript", "application/rss+xml"];
 
-    private static readonly HashSet<string> HttpMethods = new(StringComparer.Ordinal)
-    {
-        "GET", "HEAD", "POST", "PUT", "DELETE", "MKCOL", "COPY", "MOVE", "OPTIONS", "PROPFIND", "PROPPATCH", "LOCK", "UNLOCK", "PATCH",
-    };
+    private static readonly HashSet<string> HttpMethods =
+    [
+with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "MKCOL", "COPY", "MOVE", "OPTIONS", "PROPFIND", "PROPPATCH", "LOCK", "UNLOCK", "PATCH",
+    ];
 
     private static (LocationKind Kind, string Pattern) ParseLocationArgs(Directive d)
     {
         if (d.Args.Count == 2)
         {
-            var kind = d.Args[0] switch
+            LocationKind kind = d.Args[0] switch
             {
                 "=" => LocationKind.Exact,
                 "~" => LocationKind.Regex,
@@ -38,7 +37,7 @@ public sealed partial class ConfigCompiler
             return (kind, d.Args[1]);
         }
 
-        var arg = d.Args[0];
+        string arg = d.Args[0];
         if (arg.StartsWith('@'))
         {
             return (LocationKind.Named, arg);
@@ -69,7 +68,7 @@ public sealed partial class ConfigCompiler
 
     private LocationConfig CompileLocation(Directive d, Scope parentScope, LocationConfig? parent, ServerConfig server)
     {
-        var (kind, pattern) = ParseLocationArgs(d);
+        (LocationKind kind, string? pattern) = ParseLocationArgs(d);
         if (parent is not null)
         {
             if (parent.Kind == LocationKind.Exact)
@@ -89,15 +88,15 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        var regex = kind is LocationKind.Regex or LocationKind.RegexCaseless
+        PcreRegex? regex = kind is LocationKind.Regex or LocationKind.RegexCaseless
             ? NginxRegex.Create(pattern, kind == LocationKind.RegexCaseless || _caseInsensitive, d)
             : null;
-        var scope = parentScope.Child(d.Block!);
-        var loc = BuildLocation(kind, pattern, regex, scope, d.Block!, server);
+        Scope scope = parentScope.Child(d.Block!);
+        LocationConfig loc = BuildLocation(kind, pattern, regex, scope, d.Block!, server);
         loc.Rewrite = RewriteProgram.Compile(d.Block!, _variables, ifDirective => CompileIfLocation(ifDirective, scope, loc, server));
 
         List<LocationConfig> nested = [];
-        foreach (var child in d.Block!.All("location"))
+        foreach (Directive child in d.Block!.All("location"))
         {
             nested.Add(CompileLocation(child, scope, loc, server));
         }
@@ -114,21 +113,21 @@ public sealed partial class ConfigCompiler
     /// <summary>An <c>if</c> block inside a location becomes an anonymous location when it holds non-rewrite directives.</summary>
     private LocationConfig? CompileIfLocation(Directive ifDirective, Scope locationScope, LocationConfig parent, ServerConfig server)
     {
-        var block = ifDirective.Block!;
+        ConfigBlock block = ifDirective.Block!;
         if (block.Directives.All(x => RewriteProgram.IsRewriteDirective(x.Name)))
         {
             return null;
         }
 
-        var loc = BuildLocation(LocationKind.If, parent.Pattern, parent.Regex, locationScope.Child(block), block, server, parent);
+        LocationConfig loc = BuildLocation(LocationKind.If, parent.Pattern, parent.Regex, locationScope.Child(block), block, server, parent);
         return loc;
     }
 
     private LocationConfig BuildLocation(LocationKind kind, string pattern, PcreRegex? regex, Scope scope, ConfigBlock own, ServerConfig server, LocationConfig? ifParent = null)
     {
-        var (root, alias) = ResolveRoot(scope, own);
-        var effectiveKind = ifParent?.Kind ?? kind;
-        var tryFiles = own.Last("try_files") is { } tf ? ParseTryFiles(tf) : null;
+        (ComplexValue? root, ComplexValue? alias) = ResolveRoot(scope, own);
+        LocationKind effectiveKind = ifParent?.Kind ?? kind;
+        TryFilesRule? tryFiles = own.Last("try_files") is { } tf ? ParseTryFiles(tf) : null;
         if (tryFiles is null && ifParent is not null)
         {
             tryFiles = ifParent.TryFiles;
@@ -195,7 +194,7 @@ public sealed partial class ConfigCompiler
             throw new ConfigException($"\"alias\" directive is duplicate, \"root\" directive was specified earlier", a.Location.Line > r.Location.Line ? a : r);
         }
 
-        for (var s = scope; s is not null; s = s.Parent)
+        for (Scope? s = scope; s is not null; s = s.Parent)
         {
             if (s.Block.Last("alias") is { } alias)
             {
@@ -213,7 +212,7 @@ public sealed partial class ConfigCompiler
 
     private MimeTypes ResolveTypes(Scope scope)
     {
-        for (var s = scope; s is not null; s = s.Parent)
+        for (Scope? s = scope; s is not null; s = s.Parent)
         {
             var blocks = s.Block.All("types").ToList();
             if (blocks.Count == 0)
@@ -221,7 +220,7 @@ public sealed partial class ConfigCompiler
                 continue;
             }
 
-            if (!_mimeCache.TryGetValue(blocks[0], out var types))
+            if (!_mimeCache.TryGetValue(blocks[0], out MimeTypes? types))
             {
                 types = MimeTypes.Parse(new ConfigBlock([.. blocks.SelectMany(b => b.Block!.Directives)]));
                 _mimeCache[blocks[0]] = types;
@@ -235,8 +234,8 @@ public sealed partial class ConfigCompiler
 
     private TryFilesRule ParseTryFiles(Directive d)
     {
-        var candidates = d.Args.Take(d.Args.Count - 1).Select(a => ComplexValue.Parse(a, _variables)).ToArray();
-        var last = d.Args[^1];
+        ComplexValue[] candidates = d.Args.Take(d.Args.Count - 1).Select(a => ComplexValue.Parse(a, _variables)).ToArray();
+        string last = d.Args[^1];
         int? status = null;
         string? named = null;
         if (last.StartsWith('=') && last.Length > 1)
@@ -254,16 +253,16 @@ public sealed partial class ConfigCompiler
     private Dictionary<int, ErrorPage> ParseErrorPages(Scope scope)
     {
         var result = new Dictionary<int, ErrorPage>();
-        foreach (var d in scope.GetAll("error_page"))
+        foreach (Directive d in scope.GetAll("error_page"))
         {
             var args = d.Args.ToList();
             var uri = ComplexValue.Parse(args[^1], _variables);
             args.RemoveAt(args.Count - 1);
             int? overrideStatus = null;
-            var useResponse = false;
+            bool useResponse = false;
             if (args.Count > 0 && args[^1].StartsWith('='))
             {
-                var o = args[^1];
+                string o = args[^1];
                 args.RemoveAt(args.Count - 1);
                 if (o == "=")
                 {
@@ -280,9 +279,9 @@ public sealed partial class ConfigCompiler
                 throw ConfigException.InvalidArgs(d);
             }
 
-            foreach (var code in args)
+            foreach (string? code in args)
             {
-                var status = NginxValues.ParseStatus(d, code);
+                int status = NginxValues.ParseStatus(d, code);
                 if (status is < 300 or > 599)
                 {
                     throw new ConfigException($"value \"{code}\" must be between 300 and 599", d);
@@ -298,10 +297,10 @@ public sealed partial class ConfigCompiler
     private static AccessRule[] ParseAccessRules(IReadOnlyList<Directive> directives)
     {
         List<AccessRule> rules = [];
-        foreach (var d in directives)
+        foreach (Directive d in directives)
         {
-            var allow = d.Name == "allow";
-            var value = d.Args[0];
+            bool allow = d.Name == "allow";
+            string value = d.Args[0];
             if (value == "all")
             {
                 rules.Add(new AccessRule(allow, null, false));
@@ -310,15 +309,15 @@ public sealed partial class ConfigCompiler
             {
                 rules.Add(new AccessRule(allow, null, true));
             }
-            else if (IPNetwork.TryParse(value, out var network))
+            else if (IPNetwork.TryParse(value, out IPNetwork network))
             {
                 rules.Add(new AccessRule(allow, network, false));
             }
-            else if (IPAddress.TryParse(value, out var ip))
+            else if (IPAddress.TryParse(value, out IPAddress? ip))
             {
                 rules.Add(new AccessRule(allow, new IPNetwork(ip, ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128), false));
             }
-            else if (value.Contains('/', StringComparison.Ordinal) && IpLiteral.TryParseLooseNetwork(value, out var loose))
+            else if (value.Contains('/', StringComparison.Ordinal) && IpLiteral.TryParseLooseNetwork(value, out IPNetwork loose))
             {
                 rules.Add(new AccessRule(allow, loose, false));
             }
@@ -333,40 +332,40 @@ public sealed partial class ConfigCompiler
 
     private AuthBasicSettings? ParseAuthBasic(Scope scope)
     {
-        var realm = scope.Get("auth_basic");
+        Directive? realm = scope.Get("auth_basic");
         if (realm is null || realm.Args[0] == "off")
         {
             return null;
         }
 
-        var file = scope.Get("auth_basic_user_file");
+        Directive? file = scope.Get("auth_basic_user_file");
         return new AuthBasicSettings(ComplexValue.Parse(realm.Args[0], _variables), file is null ? null : _paths.ResolveConf(file.Args[0]));
     }
 
     private LimitExceptRule ParseLimitExcept(Directive d, Scope locationScope)
     {
         var methods = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var m in d.Args)
+        foreach (string m in d.Args)
         {
             if (!HttpMethods.Contains(m))
             {
                 throw new ConfigException($"invalid method \"{m}\"", d);
             }
 
-            methods.Add(m);
+            _ = methods.Add(m);
         }
 
-        var scope = locationScope.Child(d.Block!);
-        var own = d.Block!;
-        var rules = ParseAccessRules([.. own.Directives.Where(x => x.Name is "allow" or "deny")]);
-        var auth = own.Last("auth_basic") is not null ? ParseAuthBasic(scope) ?? new AuthBasicSettings(null, null) : null;
+        Scope scope = locationScope.Child(d.Block!);
+        ConfigBlock own = d.Block!;
+        AccessRule[] rules = ParseAccessRules([.. own.Directives.Where(x => x.Name is "allow" or "deny")]);
+        AuthBasicSettings? auth = own.Last("auth_basic") is not null ? ParseAuthBasic(scope) ?? new AuthBasicSettings(null, null) : null;
         return new LimitExceptRule(methods, rules, auth);
     }
 
     private static ExpiresRule ParseExpires(Directive d)
     {
         var args = d.Args.ToList();
-        var modified = false;
+        bool modified = false;
         if (args[0] == "modified")
         {
             modified = true;
@@ -377,7 +376,7 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        var value = args[0];
+        string value = args[0];
         switch (value)
         {
             case "off":
@@ -390,14 +389,14 @@ public sealed partial class ConfigCompiler
 
         if (value.StartsWith('@'))
         {
-            return NginxValues.TryParseTime(value[1..], out var at) && at < TimeSpan.FromDays(1)
+            return NginxValues.TryParseTime(value[1..], out TimeSpan at) && at < TimeSpan.FromDays(1)
                 ? new ExpiresRule(ExpiresKind.Daily, at)
                 : throw ConfigException.InvalidValue(d, value);
         }
 
-        var negative = value.StartsWith('-');
-        var text = value.TrimStart('-', '+');
-        if (!NginxValues.TryParseTime(text, out var time))
+        bool negative = value.StartsWith('-');
+        string text = value.TrimStart('-', '+');
+        if (!NginxValues.TryParseTime(text, out TimeSpan time))
         {
             throw ConfigException.InvalidValue(d, value);
         }
@@ -414,7 +413,7 @@ public sealed partial class ConfigCompiler
 
         var types = scope.GetAll("gzip_types").SelectMany(d => d.Args).ToList();
         Regex? disable = null;
-        var msie6 = false;
+        bool msie6 = false;
         var disableArgs = scope.GetAll("gzip_disable").SelectMany(d => d.Args).ToList();
         var patterns = disableArgs.Where(a => a != "msie6").ToList();
         msie6 = disableArgs.Contains("msie6");
@@ -438,15 +437,15 @@ public sealed partial class ConfigCompiler
 
     private AccessLogTarget[] ParseAccessLogs(Scope scope)
     {
-        var directives = scope.GetAll("access_log");
+        IReadOnlyList<Directive> directives = scope.GetAll("access_log");
         if (directives.Count == 0)
         {
-            var path = _paths.Resolve("logs/access.log");
+            string path = _paths.Resolve("logs/access.log");
             return [new AccessLogTarget(_accessLogs.Get(path, TimeSpan.FromSeconds(1)), _logFormats["combined"], null)];
         }
 
         List<AccessLogTarget> targets = [];
-        foreach (var d in directives)
+        foreach (Directive d in directives)
         {
             if (d.Args[0] == "off")
             {
@@ -464,18 +463,18 @@ public sealed partial class ConfigCompiler
                 continue;
             }
 
-            var hasFormat = d.Args.Count > 1 && !d.Args[1].Contains('=', StringComparison.Ordinal);
-            var formatName = hasFormat ? d.Args[1] : "combined";
-            if (!_logFormats.TryGetValue(formatName, out var format))
+            bool hasFormat = d.Args.Count > 1 && !d.Args[1].Contains('=', StringComparison.Ordinal);
+            string formatName = hasFormat ? d.Args[1] : "combined";
+            if (!_logFormats.TryGetValue(formatName, out LogFormat? format))
             {
                 throw new ConfigException($"unknown log format \"{formatName}\"", d);
             }
 
             var flush = TimeSpan.FromSeconds(1);
             ComplexValue? condition = null;
-            foreach (var arg in d.Args.Skip(hasFormat ? 2 : 1))
+            foreach (string? arg in d.Args.Skip(hasFormat ? 2 : 1))
             {
-                if (arg.StartsWith("flush=", StringComparison.Ordinal) && NginxValues.TryParseTime(arg[6..], out var f))
+                if (arg.StartsWith("flush=", StringComparison.Ordinal) && NginxValues.TryParseTime(arg[6..], out TimeSpan f))
                 {
                     flush = f;
                 }
@@ -492,7 +491,7 @@ public sealed partial class ConfigCompiler
                 }
             }
 
-            var path = _paths.Resolve(d.Args[0]);
+            string path = _paths.Resolve(d.Args[0]);
             targets.Add(new AccessLogTarget(_accessLogs.Get(path, flush), format, condition));
         }
 
@@ -501,7 +500,7 @@ public sealed partial class ConfigCompiler
 
     private ProxySettings? ParseProxy(Scope scope, ConfigBlock own, LocationKind kind, string pattern, LocationConfig? ifParent)
     {
-        var pass = own.Last("proxy_pass");
+        Directive? pass = own.Last("proxy_pass");
         if (pass is null)
         {
             return ifParent?.Proxy;
@@ -516,7 +515,7 @@ public sealed partial class ConfigCompiler
         ProxyTarget? target = null;
         if (targetValue.IsConstant)
         {
-            var (parsed, error) = _upstreams.Parse(targetValue.Constant!);
+            (ProxyTarget? parsed, string? error) = _upstreams.Parse(targetValue.Constant!);
             target = parsed ?? throw new ConfigException(error!, pass);
             if (target.Uri is not null && (kind is LocationKind.Regex or LocationKind.RegexCaseless or LocationKind.Named || ifParent is not null))
             {
@@ -533,10 +532,10 @@ public sealed partial class ConfigCompiler
             ("Host", ComplexValue.Parse("$proxy_host", _variables)),
             ("Connection", ComplexValue.Literal("close")),
         ];
-        foreach (var h in scope.GetAll("proxy_set_header"))
+        foreach (Directive h in scope.GetAll("proxy_set_header"))
         {
             var value = ComplexValue.Parse(h.Args[1], _variables);
-            var existing = headers.FindIndex(x => x.Name.Equals(h.Args[0], StringComparison.OrdinalIgnoreCase));
+            int existing = headers.FindIndex(x => x.Name.Equals(h.Args[0], StringComparison.OrdinalIgnoreCase));
             if (existing >= 0)
             {
                 headers[existing] = (h.Args[0], value);
@@ -547,7 +546,7 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        var version = scope.String("proxy_http_version") switch
+        Version version = scope.String("proxy_http_version") switch
         {
             null or "1.0" => System.Net.HttpVersion.Version10,
             "1.1" => System.Net.HttpVersion.Version11,
@@ -555,7 +554,7 @@ public sealed partial class ConfigCompiler
             var v => throw ConfigException.InvalidValue(scope.Get("proxy_http_version")!, v),
         };
 
-        var prefix = kind is LocationKind.Prefix or LocationKind.PrefixNoRegex or LocationKind.Exact ? pattern : "/";
+        string prefix = kind is LocationKind.Prefix or LocationKind.PrefixNoRegex or LocationKind.Exact ? pattern : "/";
         return new ProxySettings
         {
             Target = targetValue,
@@ -587,15 +586,15 @@ public sealed partial class ConfigCompiler
 
     private List<ProxyRedirectRule>? ParseProxyRedirects(Scope scope, ProxyTarget? target, string locationPrefix)
     {
-        var directives = scope.GetAll("proxy_redirect");
-        var defaultRule = target is null ? null : new ProxyRedirectRule(null, null, ComplexValue.Literal(target.Uri is null ? "/" : locationPrefix));
+        IReadOnlyList<Directive> directives = scope.GetAll("proxy_redirect");
+        ProxyRedirectRule? defaultRule = target is null ? null : new ProxyRedirectRule(null, null, ComplexValue.Literal(target.Uri is null ? "/" : locationPrefix));
         if (directives.Count == 0)
         {
             return defaultRule is null ? [] : [defaultRule];
         }
 
         List<ProxyRedirectRule> rules = [];
-        foreach (var d in directives)
+        foreach (Directive d in directives)
         {
             switch (d.Args[0])
             {
@@ -615,11 +614,11 @@ public sealed partial class ConfigCompiler
                         throw ConfigException.InvalidArgs(d);
                     }
 
-                    var redirect = d.Args[0];
+                    string redirect = d.Args[0];
                     var replacement = ComplexValue.Parse(d.Args[1], _variables);
                     if (redirect.StartsWith('~'))
                     {
-                        var caseless = redirect.StartsWith("~*", StringComparison.Ordinal);
+                        bool caseless = redirect.StartsWith("~*", StringComparison.Ordinal);
                         rules.Add(new ProxyRedirectRule(null, NginxRegex.Create(redirect[(caseless ? 2 : 1)..], caseless, d), replacement));
                     }
                     else
@@ -641,8 +640,8 @@ public sealed partial class ConfigCompiler
             return NextUpstreamConditions.Error | NextUpstreamConditions.Timeout;
         }
 
-        var result = NextUpstreamConditions.Off;
-        foreach (var arg in d.Args)
+        NextUpstreamConditions result = NextUpstreamConditions.Off;
+        foreach (string arg in d.Args)
         {
             result |= arg switch
             {

@@ -28,17 +28,17 @@ internal sealed record CommandLine
     public static CommandLine Parse(string[] args)
     {
         var cmd = new CommandLine();
-        for (var i = 0; i < args.Length; i++)
+        for (int i = 0; i < args.Length; i++)
         {
-            var arg = args[i];
+            string arg = args[i];
             if (arg.Length < 2 || arg[0] != '-')
             {
                 throw new ArgumentException($"invalid option: \"{arg}\"");
             }
 
-            for (var j = 1; j < arg.Length; j++)
+            for (int j = 1; j < arg.Length; j++)
             {
-                var c = arg[j];
+                char c = arg[j];
                 switch (c)
                 {
                     case '?' or 'h':

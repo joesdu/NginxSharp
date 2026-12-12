@@ -55,22 +55,22 @@ public sealed class ComplexValue
 
         List<ValuePart> parts = [];
         var literal = new StringBuilder();
-        var i = 0;
+        int i = 0;
         while (i < text.Length)
         {
-            var c = text[i];
+            char c = text[i];
             if (c != '$' || i + 1 >= text.Length)
             {
-                literal.Append(c);
+                _ = literal.Append(c);
                 i++;
                 continue;
             }
 
             string? name = null;
-            var next = text[i + 1];
+            char next = text[i + 1];
             if (next == '{')
             {
-                var end = text.IndexOf('}', i + 2);
+                int end = text.IndexOf('}', i + 2);
                 if (end > i + 2)
                 {
                     name = text[(i + 2)..end];
@@ -84,8 +84,8 @@ public sealed class ComplexValue
             }
             else
             {
-                var start = i + 1;
-                var end = start;
+                int start = i + 1;
+                int end = start;
                 while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '_'))
                 {
                     end++;
@@ -100,7 +100,7 @@ public sealed class ComplexValue
 
             if (name is null)
             {
-                literal.Append(c);
+                _ = literal.Append(c);
                 i++;
                 continue;
             }
@@ -108,7 +108,7 @@ public sealed class ComplexValue
             if (literal.Length > 0)
             {
                 parts.Add(new LiteralPart(literal.ToString()));
-                literal.Clear();
+                _ = literal.Clear();
             }
 
             parts.Add(new VariablePart(name, variables.Resolve(name)));
@@ -135,15 +135,15 @@ public sealed class ComplexValue
         }
 
         var sb = new StringBuilder();
-        foreach (var part in _parts)
+        foreach (ValuePart part in _parts)
         {
             switch (part)
             {
                 case LiteralPart l:
-                    sb.Append(l.Text);
+                    _ = sb.Append(l.Text);
                     break;
                 case VariablePart v:
-                    sb.Append(v.Getter(ctx));
+                    _ = sb.Append(v.Getter(ctx));
                     break;
             }
         }
@@ -155,15 +155,15 @@ public sealed class ComplexValue
     public string Evaluate(RequestContext ctx, Func<string?, string> escape)
     {
         var sb = new StringBuilder();
-        foreach (var part in _parts)
+        foreach (ValuePart part in _parts)
         {
             switch (part)
             {
                 case LiteralPart l:
-                    sb.Append(l.Text);
+                    _ = sb.Append(l.Text);
                     break;
                 case VariablePart v:
-                    sb.Append(escape(v.Getter(ctx)));
+                    _ = sb.Append(escape(v.Getter(ctx)));
                     break;
             }
         }

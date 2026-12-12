@@ -11,6 +11,7 @@ using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Pipeline;
+using NginxSharp.Server.Routing;
 
 namespace NginxSharp.Server.Hosting;
 
@@ -42,8 +43,7 @@ public sealed class NginxHost : IAsyncDisposable
 
     public IReadOnlyList<Binding> Bindings => _bindings;
 
-    public static ErrorLog CreateErrorLog(RuntimeConfig config) =>
-        new(config.ErrorLogs.Select(e => (e.Path, e.Level)));
+    public static ErrorLog CreateErrorLog(RuntimeConfig config) => new(config.ErrorLogs.Select(e => (e.Path, e.Level)));
 
     public async Task StartAsync(RuntimeConfig config, CancellationToken cancellationToken = default)
     {
@@ -52,12 +52,12 @@ public sealed class NginxHost : IAsyncDisposable
         {
             _holder = new ConfigHolder(config);
             await StartAppAsync(config, cancellationToken);
-            var endpoints = _bindings.Select(b => b.ToString()).Concat(config.MailServers.Select(m => $"{m.Protocol}:{m.Endpoint}"));
+            IEnumerable<string> endpoints = _bindings.Select(b => b.ToString()).Concat(config.MailServers.Select(m => $"{m.Protocol}:{m.Endpoint}"));
             config.ErrorLog.Log(DiagnosticLevel.Notice, $"{Modules.HeadersFilter.ProductName}/{Modules.HeadersFilter.ProductVersion} started, listening on {string.Join(", ", endpoints)}");
         }
         finally
         {
-            _gate.Release();
+            _ = _gate.Release();
         }
     }
 
@@ -68,7 +68,7 @@ public sealed class NginxHost : IAsyncDisposable
         await _gate.WaitAsync();
         try
         {
-            var old = Current;
+            RuntimeConfig old = Current;
             old.ErrorLog.Log(DiagnosticLevel.Notice, "signal process started: reload");
             RuntimeConfig next;
             try
@@ -82,12 +82,12 @@ public sealed class NginxHost : IAsyncDisposable
                 return ex.Message;
             }
 
-            foreach (var d in next.Diagnostics)
+            foreach (ConfigDiagnostic d in next.Diagnostics)
             {
                 next.ErrorLog.Log(d.Level, d.Location.Line > 0 ? $"{d.Message} in {d.Location}" : d.Message);
             }
 
-            var bindings = ComputeBindings(next);
+            List<Binding> bindings = ComputeBindings(next);
             if (bindings.SequenceEqual(_bindings) &&
                 old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)))
             {
@@ -117,13 +117,13 @@ public sealed class NginxHost : IAsyncDisposable
         }
         finally
         {
-            _gate.Release();
+            _ = _gate.Release();
         }
     }
 
     public void Reopen()
     {
-        var config = Current;
+        RuntimeConfig config = Current;
         config.ErrorLog.Reopen();
         config.AccessLogs.Reopen();
         config.ErrorLog.Log(DiagnosticLevel.Notice, "reopening logs");
@@ -134,14 +134,14 @@ public sealed class NginxHost : IAsyncDisposable
         await _gate.WaitAsync();
         try
         {
-            var config = _holder?.Current;
+            RuntimeConfig? config = _holder?.Current;
             config?.ErrorLog.Log(DiagnosticLevel.Notice, graceful ? "gracefully shutting down" : "exiting");
             await StopAppAsync(graceful ? config?.ShutdownTimeout ?? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(1));
             config?.ErrorLog.Log(DiagnosticLevel.Notice, "exit");
         }
         finally
         {
-            _gate.Release();
+            _ = _gate.Release();
         }
     }
 
@@ -168,9 +168,9 @@ public sealed class NginxHost : IAsyncDisposable
     /// </summary>
     public static List<Binding> ComputeBindings(RuntimeConfig config)
     {
-        var groups = config.Http?.ListenGroups ?? [];
+        IReadOnlyList<ListenGroup> groups = config.Http?.ListenGroups ?? [];
         List<Binding> result = [];
-        foreach (var unix in groups.Where(g => g.Listen.UnixPath is not null))
+        foreach (ListenGroup? unix in groups.Where(g => g.Listen.UnixPath is not null))
         {
             result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2 || unix.Servers.Any(s => s.Http2), unix.Listen.Http3, Protocols(unix))
             {
@@ -178,15 +178,15 @@ public sealed class NginxHost : IAsyncDisposable
             });
         }
 
-        foreach (var byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => (g.Listen.Port, g.Listen.Http3)).OrderBy(g => g.Key))
+        foreach (IGrouping<(int Port, bool Http3), ListenGroup>? byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => (g.Listen.Port, g.Listen.Http3)).OrderBy(g => g.Key))
         {
             var list = byPort.ToList();
-            var v6Any = list.FirstOrDefault(g => g.Listen.Address?.Equals(IPAddress.IPv6Any) == true);
-            var v4Any = list.FirstOrDefault(g => g.Listen.Address is null);
-            var ssl = list.Any(g => g.Listen.Ssl);
-            var h2 = list.Any(g => g.Listen.Http2 || g.Servers.Any(s => s.Http2));
-            var h3 = list.Any(g => g.Listen.Http3);
-            var protocols = list.Where(g => g.Listen.Ssl).Select(Protocols).FirstOrDefault(SslProtocols.Tls12 | SslProtocols.Tls13);
+            ListenGroup? v6Any = list.FirstOrDefault(g => g.Listen.Address?.Equals(IPAddress.IPv6Any) == true);
+            ListenGroup? v4Any = list.FirstOrDefault(g => g.Listen.Address is null);
+            bool ssl = list.Any(g => g.Listen.Ssl);
+            bool h2 = list.Any(g => g.Listen.Http2 || g.Servers.Any(s => s.Http2));
+            bool h3 = list.Any(g => g.Listen.Http3);
+            SslProtocols protocols = list.Where(g => g.Listen.Ssl).Select(Protocols).FirstOrDefault(SslProtocols.Tls12 | SslProtocols.Tls13);
             if (v6Any is not null || v4Any is not null)
             {
                 result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key.Port, null, ssl, h2, h3, protocols)
@@ -196,7 +196,7 @@ public sealed class NginxHost : IAsyncDisposable
                 continue;
             }
 
-            foreach (var g in list)
+            foreach (ListenGroup? g in list)
             {
                 result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), g.Listen.Http3, Protocols(g))
                 {
@@ -208,12 +208,11 @@ public sealed class NginxHost : IAsyncDisposable
         return result;
     }
 
-    private static SslProtocols Protocols(Routing.ListenGroup g) =>
-        g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
+    private static SslProtocols Protocols(Routing.ListenGroup g) => g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
 
     private async Task StartAppAsync(RuntimeConfig config, CancellationToken cancellationToken)
     {
-        var bindings = ComputeBindings(config);
+        List<Binding> bindings = ComputeBindings(config);
         try
         {
             if (config.MailServers.Count > 0)
@@ -238,24 +237,24 @@ public sealed class NginxHost : IAsyncDisposable
 
     private async Task StartHttpAsync(RuntimeConfig config, List<Binding> bindings, CancellationToken cancellationToken)
     {
-        var http = config.Http;
-        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = config.Paths.Prefix });
-        builder.Logging.ClearProviders();
-        builder.Logging.AddProvider(new ErrorLogLoggerProvider(() => _holder!.Current.ErrorLog));
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.WebHost.UseKestrelCore();
+        HttpConfig? http = config.Http;
+        WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = config.Paths.Prefix });
+        _ = builder.Logging.ClearProviders();
+        _ = builder.Logging.AddProvider(new ErrorLogLoggerProvider(() => _holder!.Current.ErrorLog));
+        _ = builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        _ = builder.WebHost.UseKestrelCore();
         if (bindings.Any(b => b.Http3))
         {
-            builder.WebHost.UseKestrelHttpsConfiguration().UseQuic();
+            _ = builder.WebHost.UseKestrelHttpsConfiguration().UseQuic();
         }
 
-        var cleartext = bindings.Any(b => !b.Ssl && b.Http2) ? new CleartextHttp2() : null;
+        CleartextHttp2? cleartext = bindings.Any(b => !b.Ssl && b.Http2) ? new CleartextHttp2() : null;
         if (cleartext is not null)
         {
-            builder.Services.AddSingleton<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>(cleartext);
+            _ = builder.Services.AddSingleton<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>(cleartext);
         }
-        builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.ShutdownTimeout = config.ShutdownTimeout);
-        builder.WebHost.ConfigureKestrel(options =>
+        _ = builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.ShutdownTimeout = config.ShutdownTimeout);
+        _ = builder.WebHost.ConfigureKestrel(options =>
         {
             if (cleartext is not null)
             {
@@ -274,7 +273,7 @@ public sealed class NginxHost : IAsyncDisposable
                 options.Limits.RequestHeadersTimeout = http.ClientHeaderTimeout;
             }
 
-            foreach (var binding in bindings)
+            foreach (Binding binding in bindings)
             {
                 void Configure(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listen)
                 {
@@ -283,9 +282,9 @@ public sealed class NginxHost : IAsyncDisposable
                     if (binding.ProxyProtocol)
                     {
                         // A wildcard socket can serve both plain and PROXY addresses, even after a hot reload.
-                        listen.Use(next => connection =>
+                        _ = listen.Use(next => connection =>
                         {
-                            var current = Current.Http;
+                            HttpConfig? current = Current.Http;
                             return current is not null && FindGroup(current, connection.LocalEndPoint, binding)?.Listen.ProxyProtocol == true
                                 ? ProxyProtocol.AcceptAsync(connection, next, current.ClientHeaderTimeout)
                                 : next(connection);
@@ -294,10 +293,10 @@ public sealed class NginxHost : IAsyncDisposable
 
                     if (!binding.Ssl && binding.Http2)
                     {
-                        listen.Use(next => connection =>
+                        _ = listen.Use(next => connection =>
                         {
-                            var current = Current.Http!;
-                            var group = FindGroup(current, connection.LocalEndPoint, binding);
+                            HttpConfig current = Current.Http!;
+                            ListenGroup? group = FindGroup(current, connection.LocalEndPoint, binding);
                             return group is not null && (group.Listen.Http2 || group.Servers.Any(s => s.Http2))
                                 ? cleartext!.DispatchAsync(connection, next, current.ClientHeaderTimeout)
                                 : next(connection);
@@ -306,7 +305,7 @@ public sealed class NginxHost : IAsyncDisposable
 
                     if (binding.Ssl)
                     {
-                        listen.UseHttps(new HttpsConnectionAdapterOptions
+                        _ = listen.UseHttps(new HttpsConnectionAdapterOptions
                         {
                             SslProtocols = binding.Protocols,
                             ServerCertificateSelector = (connection, sni) => SelectCertificate(connection?.LocalEndPoint, binding, sni),
@@ -330,7 +329,7 @@ public sealed class NginxHost : IAsyncDisposable
             }
         });
 
-        var app = builder.Build();
+        WebApplication app = builder.Build();
         var dispatcher = new RequestDispatcher(_holder!);
         app.Run(dispatcher.HandleAsync);
         _app = app;
@@ -339,7 +338,7 @@ public sealed class NginxHost : IAsyncDisposable
 
     private static Routing.ListenGroup? FindGroup(HttpConfig http, EndPoint? local, Binding binding)
     {
-        var ip = (local as IPEndPoint)?.Address ?? binding.Address ?? IPAddress.Any;
+        IPAddress ip = (local as IPEndPoint)?.Address ?? binding.Address ?? IPAddress.Any;
         if (ip.IsIPv4MappedToIPv6)
         {
             ip = ip.MapToIPv4();
@@ -350,13 +349,13 @@ public sealed class NginxHost : IAsyncDisposable
 
     private X509Certificate2? SelectCertificate(EndPoint? local, Binding binding, string? sni)
     {
-        var group = Current.Http is { } http ? FindGroup(http, local, binding) : null;
+        ListenGroup? group = Current.Http is { } http ? FindGroup(http, local, binding) : null;
         if (group is null)
         {
             return null;
         }
 
-        var (server, _, _) = group.Find(sni?.TrimEnd('.').ToLowerInvariant());
+        (ServerConfig? server, System.Text.RegularExpressions.Match _, Util.PcreRegex _) = group.Find(sni?.TrimEnd('.').ToLowerInvariant());
         return server.Tls?.Certificates.FirstOrDefault()
             ?? group.DefaultServer.Tls?.Certificates.FirstOrDefault()
             ?? group.Servers.Select(s => s.Tls?.Certificates.FirstOrDefault()).FirstOrDefault(c => c is not null);
@@ -370,7 +369,7 @@ public sealed class NginxHost : IAsyncDisposable
             await mail.StopAsync();
         }
 
-        var app = _app;
+        WebApplication? app = _app;
         _app = null;
         if (app is null)
         {
@@ -412,13 +411,13 @@ internal sealed class ErrorLogLoggerProvider(Func<ErrorLog> log) : ILoggerProvid
                 return;
             }
 
-            var level = logLevel switch
+            DiagnosticLevel level = logLevel switch
             {
                 LogLevel.Warning => DiagnosticLevel.Warn,
                 LogLevel.Error => DiagnosticLevel.Error,
                 _ => DiagnosticLevel.Crit,
             };
-            var message = formatter(state, exception);
+            string message = formatter(state, exception);
             if (exception is not null)
             {
                 message += $" ({exception.GetType().Name}: {exception.Message})";

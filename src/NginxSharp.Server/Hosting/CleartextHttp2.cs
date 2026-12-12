@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO.Pipelines;
 using System.Net;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -12,16 +13,21 @@ internal sealed class CleartextHttp2 : EndPoint, IConnectionListenerFactory, ICo
     private ConnectionDelegate? _http2;
     public EndPoint EndPoint => this;
     public override string ToString() => "h2c";
+
     public bool CanBind(EndPoint endpoint) => ReferenceEquals(endpoint, this);
+
     public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) => new(this);
+
     public ValueTask<ConnectionContext?> AcceptAsync(CancellationToken cancellationToken = default) => new((ConnectionContext?)null);
+
     public ValueTask UnbindAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     public void Configure(ListenOptions options)
     {
         options.Protocols = HttpProtocols.Http2;
-        options.Use(next => _http2 = next);
+        _ = options.Use(next => _http2 = next);
     }
 
     public async Task DispatchAsync(ConnectionContext connection, ConnectionDelegate http1, TimeSpan timeout)
@@ -46,12 +52,12 @@ internal sealed class CleartextHttp2 : EndPoint, IConnectionListenerFactory, ICo
 
     private static async ValueTask<bool> IsHttp2Async(ConnectionContext connection, CancellationToken token)
     {
-        var input = connection.Transport.Input;
+        PipeReader input = connection.Transport.Input;
         while (true)
         {
-            var read = await input.ReadAsync(token);
-            var buffer = read.Buffer;
-            var match = Matches(buffer);
+            ReadResult read = await input.ReadAsync(token);
+            ReadOnlySequence<byte> buffer = read.Buffer;
+            bool? match = Matches(buffer);
             // Never consume or leave examined bytes behind for the selected parser.
             input.AdvanceTo(buffer.Start, match.HasValue ? buffer.Start : buffer.End);
             if (read.IsCanceled || (!match.HasValue && read.IsCompleted))
@@ -70,10 +76,17 @@ internal sealed class CleartextHttp2 : EndPoint, IConnectionListenerFactory, ICo
     {
         ReadOnlySpan<byte> preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8;
         var reader = new SequenceReader<byte>(bytes);
-        foreach (var expected in preface)
+        foreach (byte expected in preface)
         {
-            if (!reader.TryRead(out var b)) return null;
-            if (b != expected) return false;
+            if (!reader.TryRead(out byte b))
+            {
+                return null;
+            }
+
+            if (b != expected)
+            {
+                return false;
+            }
         }
 
         return true;

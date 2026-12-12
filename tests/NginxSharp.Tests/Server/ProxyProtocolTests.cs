@@ -14,8 +14,8 @@ public sealed class ProxyProtocolTests(TestContext testContext)
     [TestMethod]
     public async Task BinaryHeaderPrecedesTlsAndDoesNotChangePeer()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { server {
                 listen 127.0.0.1:{{port}} ssl proxy_protocol;
                 ssl_certificate a.crt;
@@ -25,11 +25,11 @@ public sealed class ProxyProtocolTests(TestContext testContext)
             """, dir => TlsTests.WriteSelfSigned(dir, "a", "a.test"));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var token = deadline.Token;
+        CancellationToken token = deadline.Token;
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, token);
-        var stream = client.GetStream();
-        var frame = Convert.FromHexString(Signature + "21210028" + "20010DB8000000000000000000000001" +
+        NetworkStream stream = client.GetStream();
+        byte[] frame = Convert.FromHexString(Signature + "21210028" + "20010DB8000000000000000000000001" +
             "00000000000000000000000000000001" + "303901BB" + "04000100");
         await stream.WriteAsync(frame.AsMemory(0, 7), token);
         await stream.WriteAsync(frame.AsMemory(7), token);
@@ -43,7 +43,7 @@ public sealed class ProxyProtocolTests(TestContext testContext)
     [TestMethod]
     public async Task WildcardReloadUsesExactGroupAndMergesVirtualHosts()
     {
-        var port = TestConfig.FreePort();
+        int port = TestConfig.FreePort();
         string Config(string wildcard, string exact) => $$"""
             events {} http {
                 server { listen {{port}} {{wildcard}}; return 200 wildcard; }
@@ -51,16 +51,16 @@ public sealed class ProxyProtocolTests(TestContext testContext)
                 server { listen 127.0.0.1:{{port}} {{exact}}; server_name b.test; return 200 b; }
             }
             """;
-        await using var server = await RunningServer.StartAsync(Config("proxy_protocol", ""));
+        await using RunningServer server = await RunningServer.StartAsync(Config("proxy_protocol", ""));
         Assert.Contains("exact||", await SendAsync(port, []), StringComparison.Ordinal);
-        server.Dir.Write("conf/nginx.conf", Config("", "proxy_protocol"));
+        _ = server.Dir.Write("conf/nginx.conf", Config("", "proxy_protocol"));
         Assert.IsNull(await server.Host.ReloadAsync());
         Assert.AreEqual(string.Empty, await SendAsync(port, []));
         Assert.Contains("exact|192.0.2.8|12345", await SendAsync(port, Convert.FromHexString(Signature + "2111000CC00002087F00000130390050")), StringComparison.Ordinal);
         Assert.Contains("exact|2001:db8::1|123", await SendAsync(port, "PROXY TCP6 2001:db8::1 ::1 123 80\r\n"u8.ToArray()), StringComparison.Ordinal);
         Assert.Contains("exact||", await SendAsync(port, "PROXY UNKNOWN\r\n"u8.ToArray()), StringComparison.Ordinal);
         Assert.Contains("exact||", await SendAsync(port, Convert.FromHexString(Signature + "20000002ABCD")), StringComparison.Ordinal);
-        server.Dir.Write("conf/nginx.conf", Config("", ""));
+        _ = server.Dir.Write("conf/nginx.conf", Config("", ""));
         Assert.IsNull(await server.Host.ReloadAsync());
         Assert.IsFalse(Assert.ContainsSingle(server.Host.Bindings).ProxyProtocol);
         Assert.Contains("exact||", await SendAsync(port, []), StringComparison.Ordinal);
@@ -69,8 +69,8 @@ public sealed class ProxyProtocolTests(TestContext testContext)
     [TestMethod]
     public async Task MalformedOrOversizedHeadersNeverReachHttp()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { server { listen 127.0.0.1:{{port}} proxy_protocol; return 200 ok; } }
             """);
         Assert.AreEqual(string.Empty, await SendAsync(port, "PROXY TCP4 127.1 127.0.0.1 1 2\r\n"u8.ToArray()));
@@ -87,7 +87,7 @@ public sealed class ProxyProtocolTests(TestContext testContext)
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, deadline.Token);
-        var stream = client.GetStream();
+        NetworkStream stream = client.GetStream();
         byte[] bytes = [.. prefix, .. Encoding.ASCII.GetBytes(Request)];
         await stream.WriteAsync(bytes, deadline.Token);
         using var reader = new StreamReader(stream);

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using NginxSharp.Server.Pipeline;
 
 namespace NginxSharp.Server.Modules.Rewrite;
@@ -25,14 +26,14 @@ public static class RewriteEngine
 {
     public static RewriteOutcome Run(RequestContext ctx, RewriteProgram program)
     {
-        var changed = false;
-        var outcome = Execute(ctx, program, ref changed);
+        bool changed = false;
+        RewriteOutcome outcome = Execute(ctx, program, ref changed);
         return outcome with { UriChanged = changed };
     }
 
     private static RewriteOutcome Execute(RequestContext ctx, RewriteProgram program, ref bool changed)
     {
-        foreach (var instruction in program.Instructions)
+        foreach (RewriteInstruction instruction in program.Instructions)
         {
             switch (instruction)
             {
@@ -57,7 +58,7 @@ public static class RewriteEngine
                         ctx.Location = rule.Location;
                     }
 
-                    var inner = Execute(ctx, rule.Body, ref changed);
+                    RewriteOutcome inner = Execute(ctx, rule.Body, ref changed);
                     if (inner.Action != RewriteAction.Continue)
                     {
                         return inner;
@@ -66,14 +67,14 @@ public static class RewriteEngine
                     break;
 
                 case RewriteRule rewrite:
-                    var match = rewrite.Regex.Match(ctx.Uri);
+                    Match match = rewrite.Regex.Match(ctx.Uri);
                     if (!match.Success)
                     {
                         break;
                     }
 
                     ctx.SetCaptures(rewrite.Regex, match);
-                    var result = Apply(ctx, rewrite);
+                    RewriteOutcome? result = Apply(ctx, rewrite);
                     if (result is { } r)
                     {
                         return r;
@@ -100,11 +101,11 @@ public static class RewriteEngine
     /// <summary>Applies a matching rewrite. Returns a response outcome for redirects, otherwise updates the URI.</summary>
     private static RewriteOutcome? Apply(RequestContext ctx, RewriteRule rule)
     {
-        var value = rule.Replacement.Evaluate(ctx);
-        var redirect = rule.IsAbsolute || rule.Flag is RewriteFlag.Redirect or RewriteFlag.Permanent;
+        string value = rule.Replacement.Evaluate(ctx);
+        bool redirect = rule.IsAbsolute || rule.Flag is RewriteFlag.Redirect or RewriteFlag.Permanent;
         string uri;
         string? args;
-        var q = value.IndexOf('?', StringComparison.Ordinal);
+        int q = value.IndexOf('?', StringComparison.Ordinal);
         if (q < 0)
         {
             uri = value;
@@ -113,7 +114,7 @@ public static class RewriteEngine
         else
         {
             uri = value[..q];
-            var newArgs = value[(q + 1)..];
+            string newArgs = value[(q + 1)..];
             if (newArgs.EndsWith('?'))
             {
                 args = newArgs[..^1];
@@ -130,8 +131,8 @@ public static class RewriteEngine
 
         if (redirect)
         {
-            var status = rule.Flag == RewriteFlag.Permanent ? 301 : 302;
-            var location = rule.IsAbsolute ? uri : UriNormalizer.Escape(uri);
+            int status = rule.Flag == RewriteFlag.Permanent ? 301 : 302;
+            string location = rule.IsAbsolute ? uri : UriNormalizer.Escape(uri);
             if (!string.IsNullOrEmpty(args))
             {
                 location += "?" + args;
@@ -147,7 +148,7 @@ public static class RewriteEngine
 
     private static RewriteOutcome Return(RequestContext ctx, ReturnRule ret, bool changed)
     {
-        var text = ret.Text?.Evaluate(ctx);
+        string? text = ret.Text?.Evaluate(ctx);
         if (ret.Status is 301 or 302 or 303 or 307 or 308)
         {
             return new RewriteOutcome(RewriteAction.Respond, changed, ret.Status, null, text);
@@ -161,14 +162,14 @@ public static class RewriteEngine
         switch (condition)
         {
             case VariableTest v:
-                var value = v.Value.Evaluate(ctx);
+                string value = v.Value.Evaluate(ctx);
                 return value.Length > 0 && value != "0";
 
             case CompareTest c:
                 return string.Equals(c.Left.Evaluate(ctx), c.Right.Evaluate(ctx), StringComparison.Ordinal) != c.Negate;
 
             case RegexTest r:
-                var match = r.Regex.Match(r.Left.Evaluate(ctx));
+                Match match = r.Regex.Match(r.Left.Evaluate(ctx));
                 if (match.Success && !r.Negate)
                 {
                     ctx.SetCaptures(r.Regex, match);
@@ -177,8 +178,8 @@ public static class RewriteEngine
                 return match.Success != r.Negate;
 
             case FileTest f:
-                var path = f.Path.Evaluate(ctx);
-                var result = f.Operator switch
+                string path = f.Path.Evaluate(ctx);
+                bool result = f.Operator switch
                 {
                     'f' => File.Exists(path),
                     'd' => Directory.Exists(path),

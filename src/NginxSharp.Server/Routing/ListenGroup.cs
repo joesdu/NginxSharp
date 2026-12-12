@@ -9,7 +9,7 @@ namespace NginxSharp.Server.Routing;
 /// </summary>
 public sealed class ListenGroup
 {
-    private readonly Dictionary<string, ServerConfig> _exact = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ServerConfig> _exact = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly List<(string Suffix, ServerConfig Server)> _leading = [];
     private readonly List<(string Prefix, ServerConfig Server)> _trailing = [];
     private readonly List<(Util.PcreRegex Regex, ServerConfig Server)> _regex = [];
@@ -19,9 +19,9 @@ public sealed class ListenGroup
         Listen = listen;
         Servers = servers;
         DefaultServer = defaultServer;
-        foreach (var server in servers)
+        foreach (ServerConfig server in servers)
         {
-            foreach (var name in server.Names)
+            foreach (string name in server.Names)
             {
                 if (name.StartsWith('~'))
                 {
@@ -33,7 +33,7 @@ public sealed class ListenGroup
                 }
                 else if (name.StartsWith('.'))
                 {
-                    _exact.TryAdd(name[1..], server);
+                    _ = _exact.TryAdd(name[1..], server);
                     _leading.Add((name.ToLowerInvariant(), server));
                 }
                 else if (name.EndsWith(".*", StringComparison.Ordinal))
@@ -42,7 +42,7 @@ public sealed class ListenGroup
                 }
                 else
                 {
-                    _exact.TryAdd(name, server);
+                    _ = _exact.TryAdd(name, server);
                 }
             }
         }
@@ -60,14 +60,14 @@ public sealed class ListenGroup
     public (ServerConfig Server, Match? Match, Util.PcreRegex? Regex) Find(string? host)
     {
         host ??= "";
-        if (_exact.TryGetValue(host, out var exact))
+        if (_exact.TryGetValue(host, out ServerConfig? exact))
         {
             return (exact, null, null);
         }
 
         if (host.Length > 0)
         {
-            foreach (var (suffix, server) in _leading)
+            foreach ((string? suffix, ServerConfig? server) in _leading)
             {
                 if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && host.Length > suffix.Length)
                 {
@@ -75,7 +75,7 @@ public sealed class ListenGroup
                 }
             }
 
-            foreach (var (prefix, server) in _trailing)
+            foreach ((string? prefix, ServerConfig? server) in _trailing)
             {
                 if (host.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && host.Length > prefix.Length)
                 {
@@ -83,9 +83,9 @@ public sealed class ListenGroup
                 }
             }
 
-            foreach (var (regex, server) in _regex)
+            foreach ((Util.PcreRegex? regex, ServerConfig? server) in _regex)
             {
-                var match = regex.Match(host);
+                Match match = regex.Match(host);
                 if (match.Success)
                 {
                     return (server, match, regex);

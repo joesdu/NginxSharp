@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -19,8 +20,7 @@ public static class ProxyProtocol
     private sealed record Source(IPAddress Address, int Port);
 
     /// <summary>The endpoint reported by the proxy, not the transport peer.</summary>
-    public static IPEndPoint? GetSource(HttpContext context) =>
-        context.Features.Get<Source>() is { } source ? new(source.Address, source.Port) : null;
+    public static IPEndPoint? GetSource(HttpContext context) => context.Features.Get<Source>() is { } source ? new(source.Address, source.Port) : null;
 
     internal static async Task AcceptAsync(ConnectionContext connection, ConnectionDelegate next, TimeSpan timeout)
     {
@@ -47,12 +47,12 @@ public static class ProxyProtocol
 
     private static async ValueTask<bool> ReadAsync(ConnectionContext connection, CancellationToken token)
     {
-        var input = connection.Transport.Input;
+        PipeReader input = connection.Transport.Input;
         while (true)
         {
-            var read = await input.ReadAsync(token);
-            var buffer = read.Buffer;
-            var status = Parse(buffer, out var length, out var source);
+            ReadResult read = await input.ReadAsync(token);
+            ReadOnlySequence<byte> buffer = read.Buffer;
+            OperationStatus status = Parse(buffer, out int length, out Source? source);
             if (!read.IsCanceled && status == OperationStatus.Done)
             {
                 // Leave even already-buffered ClientHello/request bytes unexamined.
@@ -87,7 +87,7 @@ public static class ProxyProtocol
                 return OperationStatus.InvalidData;
             }
 
-            var lf = prefix.IndexOf((byte)'\n');
+            int lf = prefix.IndexOf((byte)'\n');
             if (lf < 0)
             {
                 return prefix.Length == MaxLine ? OperationStatus.InvalidData : OperationStatus.NeedMoreData;
@@ -119,7 +119,7 @@ public static class ProxyProtocol
         }
 
         // LOCAL ignores the protocol and payload. UNSPEC conveys no source either.
-        var size = prefix[12] == 0x20 ? 0 : prefix[13] switch { 0 => 0, 0x11 => 4, 0x21 => 16, _ => -1 };
+        int size = prefix[12] == 0x20 ? 0 : prefix[13] switch { 0 => 0, 0x11 => 4, 0x21 => 16, _ => -1 };
         if (size < 0 || (size > 0 && length < 20 + 2 * size))
         {
             return OperationStatus.InvalidData;
@@ -146,15 +146,15 @@ public static class ProxyProtocol
             return OperationStatus.Done;
         }
 
-        var fields = Encoding.ASCII.GetString(line).Split(' ');
+        string[] fields = Encoding.ASCII.GetString(line).Split(' ');
         if (fields.Length != 6 || fields[1] is not ("TCP4" or "TCP6"))
         {
             return OperationStatus.InvalidData;
         }
 
-        var family = fields[1] == "TCP4" ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6;
+        AddressFamily family = fields[1] == "TCP4" ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6;
         if (Address(fields[2], family) is not { } address || Address(fields[3], family) is null ||
-            !Port(fields[4], out var port) || !Port(fields[5], out _))
+            !Port(fields[4], out ushort port) || !Port(fields[5], out _))
         {
             return OperationStatus.InvalidData;
         }
@@ -163,13 +163,12 @@ public static class ProxyProtocol
         return OperationStatus.Done;
     }
 
-    private static bool Port(string text, out ushort port) =>
-        ushort.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && text.Length <= 5;
+    private static bool Port(string text, out ushort port) => ushort.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && text.Length <= 5;
 
     private static IPAddress? Address(string text, AddressFamily family)
     {
         if (text.AsSpan().ContainsAnyExcept(AddressCharacters) ||
-            !IPAddress.TryParse(text, out var ip) || ip.AddressFamily != family)
+            !IPAddress.TryParse(text, out IPAddress? ip) || ip.AddressFamily != family)
         {
             return null;
         }

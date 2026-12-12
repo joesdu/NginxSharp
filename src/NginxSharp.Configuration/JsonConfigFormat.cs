@@ -17,7 +17,7 @@ public sealed class JsonConfigFormat : IConfigFormat
 
     public ConfigBlock Parse(string content, string fileName)
     {
-        var bytes = Encoding.UTF8.GetBytes(content);
+        byte[] bytes = Encoding.UTF8.GetBytes(content);
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions
         {
             CommentHandling = IsJsonc(fileName) ? JsonCommentHandling.Skip : JsonCommentHandling.Disallow,
@@ -25,14 +25,14 @@ public sealed class JsonConfigFormat : IConfigFormat
         var parser = new Document(bytes, fileName);
         try
         {
-            reader.Read();
+            _ = reader.Read();
             ConfigBlock root = reader.TokenType switch
             {
                 JsonTokenType.StartObject => parser.Block(ref reader, null),
                 JsonTokenType.StartArray => parser.Sequence(ref reader),
                 _ => throw new ConfigException("expected a JSON object or directive list", parser.At(ref reader)),
             };
-            reader.Read(); // Reject trailing content.
+            _ = reader.Read(); // Reject trailing content.
             return root;
         }
         catch (JsonException ex)
@@ -54,7 +54,10 @@ public sealed class JsonConfigFormat : IConfigFormat
         {
             while (_offset < reader.TokenStartIndex)
             {
-                if (bytes[_offset++] == '\n') _line++;
+                if (bytes[_offset++] == '\n')
+                {
+                    _line++;
+                }
             }
 
             return new SourceLocation(fileName, _line);
@@ -82,14 +85,14 @@ public sealed class JsonConfigFormat : IConfigFormat
             HashSet<string> names = [with(StringComparer.Ordinal)];
             while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
             {
-                var location = At(ref reader);
-                var name = reader.GetString()!;
+                SourceLocation location = At(ref reader);
+                string name = reader.GetString()!;
                 if (!names.Add(name))
                 {
                     throw new ConfigException($"duplicate JSON key \"{name}\"; use $directives for repeated entries", location);
                 }
 
-                reader.Read();
+                _ = reader.Read();
                 if (name == "$args" && blockArgs is not null)
                 {
                     Arguments(ref reader, blockArgs);
@@ -133,13 +136,16 @@ public sealed class JsonConfigFormat : IConfigFormat
             }
         }
 
-        private string Scalar(ref Utf8JsonReader reader) => reader.TokenType switch
+        private string Scalar(ref Utf8JsonReader reader)
         {
-            JsonTokenType.String => reader.GetString()!,
-            JsonTokenType.Number => Encoding.UTF8.GetString(reader.ValueSpan),
-            JsonTokenType.True => "on",
-            JsonTokenType.False => "off",
-            _ => throw new ConfigException("expected a string, number or boolean argument", At(ref reader)),
-        };
+            return reader.TokenType switch
+            {
+                JsonTokenType.String => reader.GetString()!,
+                JsonTokenType.Number => Encoding.UTF8.GetString(reader.ValueSpan),
+                JsonTokenType.True => "on",
+                JsonTokenType.False => "off",
+                _ => throw new ConfigException("expected a string, number or boolean argument", At(ref reader)),
+            };
+        }
     }
 }

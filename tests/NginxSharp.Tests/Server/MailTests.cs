@@ -19,17 +19,21 @@ public sealed class MailTests(TestContext testContext)
     public void RejectsUnsafeOrUnsupportedListeners(string directives)
     {
         using var dir = new TempDir();
-        Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() => TestConfig.Compile(
+        _ = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() => TestConfig.Compile(
             "mail { auth_http localhost:19000/auth; server { " + directives + " } }", dir));
     }
 
     [TestMethod]
     public async Task ImplicitTlsAndHttpRunTogetherAcrossReload()
     {
-        var port = TestConfig.FreePort();
-        var web = TestConfig.FreePort();
-        while (web == port) web = TestConfig.FreePort();
-        var config = $$"""
+        int port = TestConfig.FreePort();
+        int web = TestConfig.FreePort();
+        while (web == port)
+        {
+            web = TestConfig.FreePort();
+        }
+
+        string config = $$"""
             events {}
             http { server { listen 127.0.0.1:{{web}}; location / { return 200 web; } } }
             mail {
@@ -39,10 +43,10 @@ public sealed class MailTests(TestContext testContext)
                 server { listen 127.0.0.1:{{port}} ssl; protocol pop3; }
             }
             """;
-        await using var server = await RunningServer.StartAsync(config, dir => TlsTests.WriteSelfSigned(dir, "mail", "localhost"));
+        await using RunningServer server = await RunningServer.StartAsync(config, dir => TlsTests.WriteSelfSigned(dir, "mail", "localhost"));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        var token = timeout.Token;
+        CancellationToken token = timeout.Token;
         async Task<string?> GreetingAsync()
         {
             using var client = new TcpClient();
@@ -54,10 +58,10 @@ public sealed class MailTests(TestContext testContext)
         }
 
         Assert.StartsWith("+OK", await GreetingAsync(), StringComparison.Ordinal);
-        server.Dir.Write("conf/nginx.conf", config.Replace("protocol pop3", "protocol imap", StringComparison.Ordinal));
+        _ = server.Dir.Write("conf/nginx.conf", config.Replace("protocol pop3", "protocol imap", StringComparison.Ordinal));
         Assert.IsNull(await server.Host.ReloadAsync());
         Assert.StartsWith("* OK", await GreetingAsync(), StringComparison.Ordinal);
-        using var http = RunningServer.Client(web);
+        using HttpClient http = RunningServer.Client(web);
         Assert.AreEqual("web", await http.GetStringAsync("/", token));
     }
 
@@ -74,8 +78,8 @@ public sealed class MailTests(TestContext testContext)
         using var backend = new TcpListener(IPAddress.Loopback, 0);
         auth.Start();
         backend.Start();
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             mail {
                 auth_http http://{{auth.LocalEndpoint}}/auth;
@@ -89,7 +93,7 @@ public sealed class MailTests(TestContext testContext)
             """);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var token = deadline.Token;
+        CancellationToken token = deadline.Token;
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, token);
         using var front = new Peer(client, token);
@@ -126,7 +130,7 @@ public sealed class MailTests(TestContext testContext)
             return;
         }
 
-        using var upstream = await backend.AcceptTcpClientAsync(token);
+        using TcpClient upstream = await backend.AcceptTcpClientAsync(token);
         using var back = new Peer(upstream, token);
         switch (protocol)
         {
@@ -140,7 +144,7 @@ public sealed class MailTests(TestContext testContext)
                 break;
             case "imap":
                 await back.SendAsync("* OK ready");
-                var login = (await back.ReadAsync()).Split(' ');
+                string[] login = (await back.ReadAsync()).Split(' ');
                 Assert.HasCount(4, login);
                 Assert.AreEqual("LOGIN", login[1]);
                 Assert.AreEqual(User, login[2].Trim('"'));
@@ -158,8 +162,8 @@ public sealed class MailTests(TestContext testContext)
                 break;
         }
 
-        var command = protocol == "imap" ? "T8 NOOP" : "NOOP";
-        var reply = protocol switch { "pop3" => "+OK backend", "imap" => "T8 OK backend", _ => "250 backend" };
+        string command = protocol == "imap" ? "T8 NOOP" : "NOOP";
+        string reply = protocol switch { "pop3" => "+OK backend", "imap" => "T8 OK backend", _ => "250 backend" };
         await front.SendAsync(command);
         Assert.AreEqual(command, await back.ReadAsync());
         await back.SendAsync(reply);
@@ -168,19 +172,19 @@ public sealed class MailTests(TestContext testContext)
 
     private static async Task RespondToAuthAsync(TcpListener auth, string protocol, bool allowed, int port, CancellationToken token)
     {
-        using var connection = await auth.AcceptTcpClientAsync(token);
+        using TcpClient connection = await auth.AcceptTcpClientAsync(token);
         using var http = new Peer(connection, token);
         await http.ExpectAsync("GET /auth HTTP/1.");
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         while (await http.ReadAsync() is { Length: > 0 } line)
         {
-            var parts = line.Split(':', 2);
+            string[] parts = line.Split(':', 2);
             headers.Add(parts[0], parts[1].Trim());
         }
         Assert.AreEqual(protocol, headers["Auth-Protocol"]);
         Assert.AreEqual(User, headers["Auth-User"]);
         Assert.AreEqual(Password, headers["Auth-Pass"]);
-        var status = allowed ? "OK" : "Access denied";
+        string status = allowed ? "OK" : "Access denied";
         // Supply a valid target even for denial so a missing route cannot explain rejection.
         await http.SendAsync($"HTTP/1.1 200 OK\r\nAuth-Status: {status}\r\nAuth-Server: 127.0.0.1\r\n" +
             $"Auth-Port: {port}\r\nContent-Length: 0\r\nConnection: close\r\n");

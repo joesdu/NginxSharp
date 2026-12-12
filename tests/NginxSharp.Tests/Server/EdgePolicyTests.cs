@@ -10,8 +10,8 @@ public sealed class EdgePolicyTests(TestContext testContext)
     [TestMethod]
     public async Task GeoChecksProxySourceAndLimitsRestoredClientsIndependently()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 geo $proxy_protocol_addr $allowed { default 0; 192.0.2.0/24 1; }
@@ -32,8 +32,8 @@ public sealed class EdgePolicyTests(TestContext testContext)
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
-            using var stream = client.GetStream();
-            var request = $"PROXY TCP4 {source} 127.0.0.1 50000 {port}\r\nGET /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            using NetworkStream stream = client.GetStream();
+            string request = $"PROXY TCP4 {source} 127.0.0.1 50000 {port}\r\nGET /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(request), timeout.Token);
             using var reader = new StreamReader(stream);
             return await reader.ReadLineAsync(timeout.Token) ?? "";

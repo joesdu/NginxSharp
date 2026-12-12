@@ -16,7 +16,7 @@ public static class ConfigBootstrap
     /// <exception cref="ConfigException">The configuration is invalid.</exception>
     public static RuntimeConfig Load(StartupOptions options, bool openLogs)
     {
-        var document = ConfigLoader.Load(options.ConfigPath, options.Prefix, options.GlobalDirectives);
+        ConfigDocument document = ConfigLoader.Load(options.ConfigPath, options.Prefix, options.GlobalDirectives);
         return ConfigCompiler.Compile(document, new CompileOptions(openLogs, options.ErrorLog));
     }
 
@@ -33,7 +33,7 @@ public static class ConfigBootstrap
             throw new ConfigException($"open() \"{pidPath}\" failed ({(ex is FileNotFoundException or DirectoryNotFoundException ? "2: No such file or directory" : ex.Message)})");
         }
 
-        return int.TryParse(text, out var pid) && pid > 0
+        return int.TryParse(text, out int pid) && pid > 0
             ? pid
             : throw new ConfigException($"invalid PID number \"{text}\" in \"{pidPath}\"");
     }

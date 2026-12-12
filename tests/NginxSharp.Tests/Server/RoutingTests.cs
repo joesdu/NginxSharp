@@ -1,5 +1,6 @@
 using NginxSharp.Configuration;
 using NginxSharp.Server.Model;
+using NginxSharp.Server.Routing;
 
 namespace NginxSharp.Tests.Server;
 
@@ -9,7 +10,7 @@ public sealed class RoutingTests
     private static ServerConfig Server(string serverBody)
     {
         using var dir = new TempDir();
-        var config = TestConfig.Compile($"events {{}} http {{ access_log off; server {{ listen 8080; {serverBody} }} }}", dir);
+        RuntimeConfig config = TestConfig.Compile($"events {{}} http {{ access_log off; server {{ listen 8080; {serverBody} }} }}", dir);
         return config.Http!.Servers[0];
     }
 
@@ -21,7 +22,7 @@ public sealed class RoutingTests
     [DataRow("/documents/1.jpg", "~* \\.(gif|jpg|jpeg)$")]
     public void MatchesLocationsLikeTheNginxDocumentation(string uri, string expected)
     {
-        var server = Server("""
+        ServerConfig server = Server("""
             location = / { return 200 "= /"; }
             location / { return 200 "/"; }
             location /documents/ { return 200 "/documents/"; }
@@ -29,8 +30,8 @@ public sealed class RoutingTests
             location ~* \.(gif|jpg|jpeg)$ { return 200 "~* \.(gif|jpg|jpeg)$"; }
             """);
 
-        var match = server.Locations.Find(uri);
-        var label = match.Location!.Kind switch
+        LocationMatch match = server.Locations.Find(uri);
+        string label = match.Location!.Kind switch
         {
             LocationKind.Exact => "= " + match.Location.Pattern,
             LocationKind.PrefixNoRegex => "^~ " + match.Location.Pattern,
@@ -43,14 +44,14 @@ public sealed class RoutingTests
     [TestMethod]
     public void NestedRegexWinsOverOuterRegex()
     {
-        var server = Server("""
+        ServerConfig server = Server("""
             location /app/ {
                 location ~ \.php$ { return 200 inner; }
             }
             location ~ \.php$ { return 200 outer; }
             """);
 
-        var match = server.Locations.Find("/app/index.php");
+        LocationMatch match = server.Locations.Find("/app/index.php");
         Assert.AreEqual(@"\.php$", match.Location!.Pattern);
         Assert.IsNotNull(match.Location.Regex);
         Assert.AreSame(server.Locations.All[0].Nested!.All[0], match.Location);
@@ -60,7 +61,7 @@ public sealed class RoutingTests
     [TestMethod]
     public void LongestPrefixWins()
     {
-        var server = Server("location /a/ {} location /a/b/ {} location /a/b/c {}");
+        ServerConfig server = Server("location /a/ {} location /a/b/ {} location /a/b/c {}");
         Assert.AreEqual("/a/b/", server.Locations.Find("/a/b/x").Location!.Pattern);
         Assert.AreEqual("/a/b/c", server.Locations.Find("/a/b/cde").Location!.Pattern);
         Assert.IsNull(server.Locations.Find("/z").Location);
@@ -70,7 +71,7 @@ public sealed class RoutingTests
     public void RejectsNestedLocationOutsideParent()
     {
         using var dir = new TempDir();
-        var ex = Assert.ThrowsExactly<ConfigException>(() =>
+        ConfigException ex = Assert.ThrowsExactly<ConfigException>(() =>
             TestConfig.Compile("events {} http { server { location /a/ { location /b/ {} } } }", dir));
         Assert.Contains("is outside location", ex.Message, StringComparison.Ordinal);
     }
@@ -79,7 +80,7 @@ public sealed class RoutingTests
     public void RejectsProxyPassUriInRegexLocation()
     {
         using var dir = new TempDir();
-        var ex = Assert.ThrowsExactly<ConfigException>(() =>
+        ConfigException ex = Assert.ThrowsExactly<ConfigException>(() =>
             TestConfig.Compile("events {} http { server { location ~ ^/x { proxy_pass http://127.0.0.1:81/y; } } }", dir));
         Assert.Contains("cannot have URI part", ex.Message, StringComparison.Ordinal);
     }
@@ -88,7 +89,7 @@ public sealed class RoutingTests
     public void SelectsVirtualServerByName()
     {
         using var dir = new TempDir();
-        var config = TestConfig.Compile("""
+        RuntimeConfig config = TestConfig.Compile("""
             events {}
             http {
                 access_log off;
@@ -101,7 +102,7 @@ public sealed class RoutingTests
             }
             """, dir);
 
-        var group = Assert.ContainsSingle(config.Http!.ListenGroups);
+        ListenGroup group = Assert.ContainsSingle(config.Http!.ListenGroups);
         string Name(string? host) => group.Find(host).Server.PrimaryName;
 
         Assert.AreEqual("first.test", Name("first.test"));
@@ -119,7 +120,7 @@ public sealed class RoutingTests
     public void DuplicateDefaultServerIsAnError()
     {
         using var dir = new TempDir();
-        var ex = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile(
+        ConfigException ex = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile(
             "events {} http { server { listen 80 default_server; } server { listen 80 default_server; } }", dir));
         Assert.Contains("duplicate default server", ex.Message, StringComparison.Ordinal);
     }
@@ -127,7 +128,7 @@ public sealed class RoutingTests
     [TestMethod]
     public void InheritanceFollowsNginxArrayRules()
     {
-        var server = Server("""
+        ServerConfig server = Server("""
             add_header X-A a;
             location /inherit/ { }
             location /override/ { add_header X-B b; }

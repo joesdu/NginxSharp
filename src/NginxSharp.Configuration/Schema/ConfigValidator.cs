@@ -5,15 +5,14 @@ namespace NginxSharp.Configuration.Schema;
 /// <summary>Checks directive names, contexts and argument counts the way nginx does at startup.</summary>
 public static class ConfigValidator
 {
-    public static void Validate(ConfigBlock root, List<ConfigDiagnostic> diagnostics) =>
-        ValidateBlock(root, DirectiveContext.Main, diagnostics);
+    public static void Validate(ConfigBlock root, List<ConfigDiagnostic> diagnostics) => ValidateBlock(root, DirectiveContext.Main, diagnostics);
 
     private static void ValidateBlock(ConfigBlock block, DirectiveContext context, List<ConfigDiagnostic> diagnostics)
     {
         HashSet<string> seen = [];
-        foreach (var d in block.Directives)
+        foreach (Directive d in block.Directives)
         {
-            if (!DirectiveRegistry.TryGet(d.Name, context, out var spec))
+            if (!DirectiveRegistry.TryGet(d.Name, context, out DirectiveSpec? spec))
             {
                 throw new ConfigException($"unknown directive \"{d.Name}\"", d);
             }
@@ -65,7 +64,7 @@ public static class ConfigValidator
                 continue;
             }
 
-            var child = d.Name switch
+            DirectiveContext child = d.Name switch
             {
                 "events" => DirectiveContext.Events,
                 "http" => DirectiveContext.Http,

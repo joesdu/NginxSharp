@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
@@ -16,25 +17,26 @@ namespace NginxSharp.Server.Modules.Proxy;
 /// <summary>The <c>proxy_pass</c> content handler: forwards the request to an upstream and streams the response back.</summary>
 public static class ProxyHandler
 {
-    private static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Connection", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Host",
-    };
+    private static readonly HashSet<string> HopByHop =
+    [
+with(StringComparer.OrdinalIgnoreCase),         "Connection", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Host",
+    ];
 
-    private static readonly HashSet<string> DefaultHiddenResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> DefaultHiddenResponseHeaders =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "Date", "Server", "X-Pad", "X-Accel-Expires", "X-Accel-Redirect", "X-Accel-Limit-Rate", "X-Accel-Buffering", "X-Accel-Charset",
         "Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Upgrade", "Trailer", "TE",
-    };
+    ];
 
-    private static readonly HashSet<string> IdempotentMethods = new(StringComparer.OrdinalIgnoreCase) { "GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE" };
+    private static readonly HashSet<string> IdempotentMethods = [with(StringComparer.OrdinalIgnoreCase), "GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE"];
 
     public static async Task<PhaseResult> HandleAsync(RequestContext ctx, ProxySettings p)
     {
-        var target = p.StaticTarget;
+        ProxyTarget? target = p.StaticTarget;
         if (target is null)
         {
-            var (parsed, error) = ctx.Config.Upstreams.Parse(p.Target.Evaluate(ctx));
+            (ProxyTarget? parsed, string? error) = ctx.Config.Upstreams.Parse(p.Target.Evaluate(ctx));
             if (parsed is null)
             {
                 ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, error ?? "invalid proxy_pass", ctx);
@@ -46,21 +48,21 @@ public static class ProxyHandler
 
         ctx.ProxyHost = target.ProxyHost;
         ctx.ProxyPort = target.ProxyPort;
-        var pathAndQuery = BuildUpstreamUri(ctx, p, target);
-        var method = p.Method?.Evaluate(ctx) ?? ctx.Method;
-        var upgrade = ctx.Http.Features.Get<IHttpUpgradeFeature>() is { IsUpgradableRequest: true };
+        string pathAndQuery = BuildUpstreamUri(ctx, p, target);
+        string method = p.Method?.Evaluate(ctx) ?? ctx.Method;
+        bool upgrade = ctx.Http.Features.Get<IHttpUpgradeFeature>() is { IsUpgradableRequest: true };
 
-        var body = await PrepareBodyAsync(ctx, p);
+        RequestBody body = await PrepareBodyAsync(ctx, p);
         var tried = new HashSet<UpstreamPeer>();
-        var started = Stopwatch.GetTimestamp();
-        var maxTries = p.NextUpstreamTries > 0 ? Math.Min(p.NextUpstreamTries, target.Upstream.PeerCount) : target.Upstream.PeerCount;
+        long started = Stopwatch.GetTimestamp();
+        int maxTries = p.NextUpstreamTries > 0 ? Math.Min(p.NextUpstreamTries, target.Upstream.PeerCount) : target.Upstream.PeerCount;
         List<string> addrs = [];
         List<string> statuses = [];
         List<string> times = [];
 
         while (true)
         {
-            var peer = target.Upstream.Select(ctx, tried);
+            UpstreamPeer? peer = target.Upstream.Select(ctx, tried);
             if (peer is null)
             {
                 ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"no live upstreams while connecting to upstream, upstream: \"{target.Scheme}://{target.Upstream.Name}{pathAndQuery}\"", ctx);
@@ -71,12 +73,12 @@ public static class ProxyHandler
                 return new Finish(StatusCodes.Status502BadGateway);
             }
 
-            tried.Add(peer);
+            _ = tried.Add(peer);
             addrs.Add(peer.Address);
-            var attemptStart = Stopwatch.GetTimestamp();
+            long attemptStart = Stopwatch.GetTimestamp();
             List<string> connectTimes = [];
-            using var cts = p.IgnoreClientAbort ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
-            using var request = BuildRequest(ctx, p, target, peer, method, pathAndQuery, body, upgrade, t => connectTimes.Add(Seconds(t)), cts);
+            using CancellationTokenSource cts = p.IgnoreClientAbort ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
+            using HttpRequestMessage request = BuildRequest(ctx, p, target, peer, method, pathAndQuery, body, upgrade, t => connectTimes.Add(Seconds(t)), cts);
             cts.CancelAfter(p.ReadTimeout);
 
             HttpResponseMessage? response = null;
@@ -100,14 +102,14 @@ public static class ProxyHandler
             }
             catch (Exception ex) when (ex is HttpRequestException or TimeoutException or OperationCanceledException or IOException)
             {
-                var timeout = ex is TimeoutException or OperationCanceledException || ex.GetBaseException() is TimeoutException;
+                bool timeout = ex is TimeoutException or OperationCanceledException || ex.GetBaseException() is TimeoutException;
                 failure = timeout ? NextUpstreamConditions.Timeout : NextUpstreamConditions.Error;
                 failureMessage = timeout
                     ? "upstream timed out while sending request or waiting for upstream headers"
                     : $"connect() failed ({Describe(ex)}) while connecting to upstream";
             }
 
-            var elapsed = Seconds(Stopwatch.GetElapsedTime(attemptStart));
+            string elapsed = Seconds(Stopwatch.GetElapsedTime(attemptStart));
             if (failure is { } f)
             {
                 peer.Release(true);
@@ -123,10 +125,10 @@ public static class ProxyHandler
                 return new Finish(f == NextUpstreamConditions.Timeout ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway);
             }
 
-            var status = (int)response!.StatusCode;
+            int status = (int)response!.StatusCode;
             statuses.Add(status.ToString(CultureInfo.InvariantCulture));
             times.Add(elapsed);
-            var statusCondition = StatusCondition(status);
+            NextUpstreamConditions statusCondition = StatusCondition(status);
             if (statusCondition != NextUpstreamConditions.Off && p.NextUpstream.HasFlag(statusCondition) &&
                 CanRetry(ctx, p, statusCondition, method, body, tried.Count, maxTries, started))
             {
@@ -154,7 +156,7 @@ public static class ProxyHandler
 
     private static string Describe(Exception ex)
     {
-        var inner = ex;
+        Exception inner = ex;
         while (inner.InnerException is not null)
         {
             inner = inner.InnerException;
@@ -171,17 +173,20 @@ public static class ProxyHandler
         ctx.UpstreamConnectTime = connect.Count > 0 ? string.Join(", ", connect) : "-";
     }
 
-    private static NextUpstreamConditions StatusCondition(int status) => status switch
+    private static NextUpstreamConditions StatusCondition(int status)
     {
-        500 => NextUpstreamConditions.Http500,
-        502 => NextUpstreamConditions.Http502,
-        503 => NextUpstreamConditions.Http503,
-        504 => NextUpstreamConditions.Http504,
-        403 => NextUpstreamConditions.Http403,
-        404 => NextUpstreamConditions.Http404,
-        429 => NextUpstreamConditions.Http429,
-        _ => NextUpstreamConditions.Off,
-    };
+        return status switch
+        {
+            500 => NextUpstreamConditions.Http500,
+            502 => NextUpstreamConditions.Http502,
+            503 => NextUpstreamConditions.Http503,
+            504 => NextUpstreamConditions.Http504,
+            403 => NextUpstreamConditions.Http403,
+            404 => NextUpstreamConditions.Http404,
+            429 => NextUpstreamConditions.Http429,
+            _ => NextUpstreamConditions.Off,
+        };
+    }
 
     private static bool CanRetry(RequestContext ctx, ProxySettings p, NextUpstreamConditions condition, string method, RequestBody body, int tries, int maxTries, long started)
     {
@@ -201,7 +206,7 @@ public static class ProxyHandler
     /// <summary>Computes the upstream request target following nginx's <c>proxy_pass</c> URI rules.</summary>
     public static string BuildUpstreamUri(RequestContext ctx, ProxySettings p, ProxyTarget target)
     {
-        var args = string.IsNullOrEmpty(ctx.Args) ? "" : "?" + ctx.Args;
+        string args = string.IsNullOrEmpty(ctx.Args) ? "" : "?" + ctx.Args;
         if (target.Uri is null)
         {
             return !ctx.IsInternal && ctx.UriChanges == 0 && ctx.Args == OriginalArgs(ctx)
@@ -219,10 +224,10 @@ public static class ProxyHandler
             return UriNormalizer.Escape(ctx.Uri) + args;
         }
 
-        var rest = p.LocationKind is LocationKind.Prefix or LocationKind.PrefixNoRegex && ctx.Uri.StartsWith(p.LocationPrefix, StringComparison.OrdinalIgnoreCase)
+        string rest = p.LocationKind is LocationKind.Prefix or LocationKind.PrefixNoRegex && ctx.Uri.StartsWith(p.LocationPrefix, StringComparison.OrdinalIgnoreCase)
             ? ctx.Uri[p.LocationPrefix.Length..]
             : p.LocationKind == LocationKind.Exact ? "" : ctx.Uri;
-        var uri = target.Uri + UriNormalizer.Escape(rest);
+        string uri = target.Uri + UriNormalizer.Escape(rest);
         if (args.Length > 0)
         {
             uri += target.Uri.Contains('?', StringComparison.Ordinal) ? "&" + ctx.Args : args;
@@ -233,7 +238,7 @@ public static class ProxyHandler
 
     private static string? OriginalArgs(RequestContext ctx)
     {
-        var q = ctx.RequestUri.IndexOf('?', StringComparison.Ordinal);
+        int q = ctx.RequestUri.IndexOf('?', StringComparison.Ordinal);
         return q >= 0 ? ctx.RequestUri[(q + 1)..] : null;
     }
 
@@ -246,8 +251,8 @@ public static class ProxyHandler
             return new RequestBody(true, true, null, p.SetBody.Evaluate(ctx), null);
         }
 
-        var request = ctx.Request;
-        var hasBody = p.PassRequestBody && (request.ContentLength > 0 || request.Headers.TransferEncoding.Count > 0 ||
+        HttpRequest request = ctx.Request;
+        bool hasBody = p.PassRequestBody && (request.ContentLength > 0 || request.Headers.TransferEncoding.Count > 0 ||
             (request.ContentLength is null && ctx.Http.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true));
         if (!hasBody)
         {
@@ -289,7 +294,7 @@ public static class ProxyHandler
         var overridden = new HashSet<string>(p.SetHeaders.Select(h => h.Name), StringComparer.OrdinalIgnoreCase);
         if (p.PassRequestHeaders)
         {
-            foreach (var (name, values) in ctx.Request.Headers)
+            foreach ((string? name, Microsoft.Extensions.Primitives.StringValues values) in ctx.Request.Headers)
             {
                 if (name.StartsWith(':') || HopByHop.Contains(name) || overridden.Contains(name) || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
                 {
@@ -300,9 +305,9 @@ public static class ProxyHandler
             }
         }
 
-        foreach (var (name, valueTemplate) in p.SetHeaders)
+        foreach ((string? name, Variables.ComplexValue? valueTemplate) in p.SetHeaders)
         {
-            var value = valueTemplate.Evaluate(ctx);
+            string value = valueTemplate.Evaluate(ctx);
             // Derive framing from the outgoing body, not client-controlled header values.
             if (value.Length == 0 || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
@@ -322,7 +327,7 @@ public static class ProxyHandler
                 }
                 else
                 {
-                    request.Headers.TryAddWithoutValidation("Connection", value);
+                    _ = request.Headers.TryAddWithoutValidation("Connection", value);
                 }
             }
             else
@@ -341,22 +346,22 @@ public static class ProxyHandler
             return;
         }
 
-        request.Content?.Headers.TryAddWithoutValidation(name, value);
+        _ = (request.Content?.Headers.TryAddWithoutValidation(name, value));
     }
 
     private static async Task<PhaseResult> SendResponseAsync(RequestContext ctx, ProxySettings p, ProxyTarget target, HttpResponseMessage upstream, bool upgrade)
     {
-        var status = (int)upstream.StatusCode;
+        int status = (int)upstream.StatusCode;
         ctx.UpstreamResponse = upstream;
 
-        if (upstream.Headers.TryGetValues("X-Accel-Redirect", out var accel) && accel.FirstOrDefault() is { Length: > 0 } accelUri && !ctx.Response.HasStarted)
+        if (upstream.Headers.TryGetValues("X-Accel-Redirect", out IEnumerable<string>? accel) && accel.FirstOrDefault() is { Length: > 0 } accelUri && !ctx.Response.HasStarted)
         {
-            if (accelUri.StartsWith('@') && ctx.Server.Named.TryGetValue(accelUri, out var named))
+            if (accelUri.StartsWith('@') && ctx.Server.Named.TryGetValue(accelUri, out LocationConfig? named))
             {
                 return new NamedRedirect(named);
             }
 
-            var q = accelUri.IndexOf('?', StringComparison.Ordinal);
+            int q = accelUri.IndexOf('?', StringComparison.Ordinal);
             ctx.Method = ctx.Method == "HEAD" ? "HEAD" : "GET";
             return new InternalRedirect(UriNormalizer.Normalize(q >= 0 ? accelUri[..q] : accelUri, true) ?? "/", q >= 0 ? accelUri[(q + 1)..] : null);
         }
@@ -366,7 +371,7 @@ public static class ProxyHandler
             return new Finish(status);
         }
 
-        var response = ctx.Response;
+        HttpResponse response = ctx.Response;
         response.StatusCode = ctx.OverrideStatus ?? status;
         ctx.Status = response.StatusCode;
         CopyHeaders(ctx, p, target, upstream.Headers, status == 101);
@@ -383,11 +388,11 @@ public static class ProxyHandler
             return Handled.Instance;
         }
 
-        var token = p.IgnoreClientAbort ? CancellationToken.None : ctx.Http.RequestAborted;
-        await using var source = await upstream.Content.ReadAsStreamAsync(token);
-        var streaming = !p.Buffering ||
+        CancellationToken token = p.IgnoreClientAbort ? CancellationToken.None : ctx.Http.RequestAborted;
+        await using Stream source = await upstream.Content.ReadAsStreamAsync(token);
+        bool streaming = !p.Buffering ||
             string.Equals(upstream.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase) ||
-            (upstream.Headers.TryGetValues("X-Accel-Buffering", out var values) && values.Contains("no", StringComparer.OrdinalIgnoreCase));
+            (upstream.Headers.TryGetValues("X-Accel-Buffering", out IEnumerable<string>? values) && values.Contains("no", StringComparer.OrdinalIgnoreCase));
         try
         {
             if (!streaming)
@@ -418,7 +423,7 @@ public static class ProxyHandler
                 return Handled.Instance;
             }
 
-            var timeout = ex is OperationCanceledException;
+            bool timeout = ex is OperationCanceledException;
             ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, timeout ? "proxy response timed out" : "proxy response transfer failed", ctx);
             if (!response.HasStarted)
             {
@@ -434,8 +439,8 @@ public static class ProxyHandler
 
     private static void CopyHeaders(RequestContext ctx, ProxySettings p, ProxyTarget target, HttpHeaders headers, bool upgrade)
     {
-        var response = ctx.Response;
-        foreach (var (name, values) in headers)
+        HttpResponse response = ctx.Response;
+        foreach ((string? name, IEnumerable<string>? values) in headers)
         {
             if (upgrade && (name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase) || name.Equals("Connection", StringComparison.OrdinalIgnoreCase)))
             {
@@ -448,7 +453,7 @@ public static class ProxyHandler
                 continue;
             }
 
-            var value = values.ToArray();
+            string[] value = values.ToArray();
             if (name.Equals("Location", StringComparison.OrdinalIgnoreCase) || name.Equals("Refresh", StringComparison.OrdinalIgnoreCase))
             {
                 value = [.. value.Select(v => RewriteRedirect(ctx, p, target, v, name.Equals("Refresh", StringComparison.OrdinalIgnoreCase)))];
@@ -469,10 +474,10 @@ public static class ProxyHandler
 
     private static string RewriteRedirect(RequestContext ctx, ProxySettings p, ProxyTarget target, string value, bool refresh)
     {
-        var prefixLength = 0;
+        int prefixLength = 0;
         if (refresh)
         {
-            var idx = value.IndexOf("url=", StringComparison.OrdinalIgnoreCase);
+            int idx = value.IndexOf("url=", StringComparison.OrdinalIgnoreCase);
             if (idx < 0)
             {
                 return value;
@@ -481,17 +486,17 @@ public static class ProxyHandler
             prefixLength = idx + 4;
         }
 
-        var url = value[prefixLength..];
+        string url = value[prefixLength..];
         if (p.Redirects is null)
         {
             return value;
         }
 
-        foreach (var rule in p.Redirects)
+        foreach (ProxyRedirectRule rule in p.Redirects)
         {
             if (rule.Regex is not null)
             {
-                var match = rule.Regex.Match(url);
+                Match match = rule.Regex.Match(url);
                 if (match.Success)
                 {
                     ctx.SetCaptures(rule.Regex, match);
@@ -501,7 +506,7 @@ public static class ProxyHandler
                 continue;
             }
 
-            var prefix = rule.Prefix?.Evaluate(ctx) ?? DefaultRedirectPrefix(target);
+            string prefix = rule.Prefix?.Evaluate(ctx) ?? DefaultRedirectPrefix(target);
             if (url.StartsWith(prefix, StringComparison.Ordinal))
             {
                 return value[..prefixLength] + rule.Replacement.Evaluate(ctx) + url[prefix.Length..];
@@ -515,13 +520,13 @@ public static class ProxyHandler
 
     private static async Task TunnelAsync(RequestContext ctx, HttpResponseMessage upstream, ProxySettings p)
     {
-        var feature = ctx.Http.Features.Get<IHttpUpgradeFeature>()!;
-        await using var upstreamStream = await upstream.Content.ReadAsStreamAsync();
-        await using var clientStream = await feature.UpgradeAsync();
+        IHttpUpgradeFeature feature = ctx.Http.Features.Get<IHttpUpgradeFeature>()!;
+        await using Stream upstreamStream = await upstream.Content.ReadAsStreamAsync();
+        await using Stream clientStream = await feature.UpgradeAsync();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
-        var a = TransferAsync(clientStream, upstreamStream, Timeout.InfiniteTimeSpan, p.SendTimeout, cts.Token);
-        var b = TransferAsync(upstreamStream, clientStream, p.ReadTimeout, ctx.Location.SendTimeout, cts.Token);
-        await Task.WhenAny(a, b);
+        Task a = TransferAsync(clientStream, upstreamStream, Timeout.InfiniteTimeSpan, p.SendTimeout, cts.Token);
+        Task b = TransferAsync(upstreamStream, clientStream, p.ReadTimeout, ctx.Location.SendTimeout, cts.Token);
+        _ = await Task.WhenAny(a, b);
         await cts.CancelAsync();
         try
         {
@@ -536,7 +541,7 @@ public static class ProxyHandler
         CancellationToken token, bool clientUpload = false, bool flushEach = false, long limit = long.MaxValue)
     {
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         try
         {
             while (limit > 0)
@@ -584,13 +589,12 @@ public static class ProxyHandler
             return length >= 0;
         }
 
-        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
-            SerializeToStreamAsync(stream, context, deadline.Token);
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => SerializeToStreamAsync(stream, context, deadline.Token);
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken token)
         {
             deadline.CancelAfter(Timeout.Infinite);
-            using var fixedBody = _fixed is null ? null : new MemoryStream(_fixed);
+            using MemoryStream? fixedBody = _fixed is null ? null : new MemoryStream(_fixed);
             await TransferAsync(fixedBody ?? body.Stream!, stream,
                 body.Replayable ? Timeout.InfiniteTimeSpan : settings.ClientBodyTimeout,
                 settings.SendTimeout, token, clientUpload: !body.Replayable, flushEach: !body.Replayable);

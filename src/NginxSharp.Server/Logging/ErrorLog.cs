@@ -13,7 +13,7 @@ public sealed class ErrorLog : IDisposable
     public ErrorLog(IEnumerable<(string Path, DiagnosticLevel Level)> targets)
     {
         _sinks = [.. targets.Select(t => new Sink(t.Path, t.Level))];
-        foreach (var sink in _sinks)
+        foreach (Sink sink in _sinks)
         {
             sink.Open();
         }
@@ -25,18 +25,21 @@ public sealed class ErrorLog : IDisposable
 
     public bool IsEnabled(DiagnosticLevel level) => level >= MinimumLevel;
 
-    public static DiagnosticLevel ParseLevel(string value) => value switch
+    public static DiagnosticLevel ParseLevel(string value)
     {
-        "debug" => DiagnosticLevel.Debug,
-        "info" => DiagnosticLevel.Info,
-        "notice" => DiagnosticLevel.Notice,
-        "warn" => DiagnosticLevel.Warn,
-        "error" => DiagnosticLevel.Error,
-        "crit" => DiagnosticLevel.Crit,
-        "alert" => DiagnosticLevel.Alert,
-        "emerg" => DiagnosticLevel.Emerg,
-        _ => throw new ConfigException($"invalid log level \"{value}\""),
-    };
+        return value switch
+        {
+            "debug" => DiagnosticLevel.Debug,
+            "info" => DiagnosticLevel.Info,
+            "notice" => DiagnosticLevel.Notice,
+            "warn" => DiagnosticLevel.Warn,
+            "error" => DiagnosticLevel.Error,
+            "crit" => DiagnosticLevel.Crit,
+            "alert" => DiagnosticLevel.Alert,
+            "emerg" => DiagnosticLevel.Emerg,
+            _ => throw new ConfigException($"invalid log level \"{value}\""),
+        };
+    }
 
     public void Log(DiagnosticLevel level, string message, RequestContext? ctx = null)
     {
@@ -45,10 +48,10 @@ public sealed class ErrorLog : IDisposable
             return;
         }
 
-        var line = Format(level, message, ctx);
+        string line = Format(level, message, ctx);
         lock (_lock)
         {
-            foreach (var sink in _sinks)
+            foreach (Sink sink in _sinks)
             {
                 if (level >= sink.Level)
                 {
@@ -62,7 +65,7 @@ public sealed class ErrorLog : IDisposable
     {
         lock (_lock)
         {
-            foreach (var sink in _sinks)
+            foreach (Sink sink in _sinks)
             {
                 sink.Open();
             }
@@ -73,7 +76,7 @@ public sealed class ErrorLog : IDisposable
     {
         lock (_lock)
         {
-            foreach (var sink in _sinks)
+            foreach (Sink sink in _sinks)
             {
                 sink.Close();
             }
@@ -82,14 +85,14 @@ public sealed class ErrorLog : IDisposable
 
     public static string Format(DiagnosticLevel level, string message, RequestContext? ctx)
     {
-        var now = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
-        var head = $"{now} [{level.ToString().ToLowerInvariant()}] {Environment.ProcessId}#{Environment.CurrentManagedThreadId}: ";
+        string now = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+        string head = $"{now} [{level.ToString().ToLowerInvariant()}] {Environment.ProcessId}#{Environment.CurrentManagedThreadId}: ";
         if (ctx is null)
         {
             return head + message;
         }
 
-        var host = ctx.Request.Host.HasValue ? $", host: \"{ctx.Request.Host.Value}\"" : "";
+        string host = ctx.Request.Host.HasValue ? $", host: \"{ctx.Request.Host.Value}\"" : "";
         return $"{head}*{ctx.RequestNumber} {message}, client: {ctx.RemoteAddress}, server: {ctx.Server?.PrimaryName}, request: \"{ctx.Request.Method} {ctx.RequestUri} {ctx.Request.Protocol}\"{host}";
     }
 
@@ -110,7 +113,7 @@ public sealed class ErrorLog : IDisposable
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
                 _writer = new StreamWriter(stream) { AutoFlush = true };
             }

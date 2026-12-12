@@ -18,7 +18,7 @@ internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inact
     private sealed record Entry(string Key, CachedResponse Response, long LastUsed);
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = [with(StringComparer.Ordinal)];
     private readonly LinkedList<Entry> _lru = new();
     private readonly long _capacity = Math.Min(maxSize, 64 * 1024 * 1024);
     private readonly long _countLimit = Math.Clamp(keysSize / 256, 1, 4096);
@@ -51,13 +51,13 @@ internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inact
     {
         lock (_gate)
         {
-            if (!_entries.TryGetValue(key, out var node))
+            if (!_entries.TryGetValue(key, out LinkedListNode<Entry>? node))
             {
                 return null;
             }
 
-            var item = node.Value;
-            var now = Stopwatch.GetTimestamp();
+            Entry item = node.Value;
+            long now = Stopwatch.GetTimestamp();
             if (Stopwatch.GetElapsedTime(item.LastUsed, now) >= inactive || Stopwatch.GetElapsedTime(item.Response.Started, now) >= item.Response.Lifetime)
             {
                 Remove(node);
@@ -80,7 +80,7 @@ internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inact
                 return;
             }
 
-            if (_entries.TryGetValue(key, out var previous))
+            if (_entries.TryGetValue(key, out LinkedListNode<Entry>? previous))
             {
                 if (previous.Value.Response.Started > response.Started)
                 {
@@ -102,7 +102,7 @@ internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inact
 
     private void Remove(LinkedListNode<Entry> node)
     {
-        _entries.Remove(node.Value.Key);
+        _ = _entries.Remove(node.Value.Key);
         _lru.Remove(node);
         _size -= node.Value.Response.Size;
     }

@@ -69,7 +69,7 @@ public static class DirectiveRegistry
     public static bool TryGet(string name, DirectiveContext context, [NotNullWhen(true)] out DirectiveSpec? spec)
     {
         spec = null;
-        if (!Specs.TryGetValue(name, out var list))
+        if (!Specs.TryGetValue(name, out List<DirectiveSpec>? list))
         {
             return false;
         }
@@ -84,7 +84,7 @@ public static class DirectiveRegistry
 
         void Put(DirectiveSpec spec)
         {
-            if (!d.TryGetValue(spec.Name, out var list))
+            if (!d.TryGetValue(spec.Name, out List<DirectiveSpec>? list))
             {
                 d[spec.Name] = list = [];
             }

@@ -18,14 +18,17 @@ internal static class MailSession
         var front = new Connection(client, deadline.Token);
         try
         {
-            var login = settings.Protocol switch
+            Login? login = settings.Protocol switch
             {
                 "pop3" => await PopAsync(front, settings),
                 "imap" => await ImapAsync(front, settings),
                 "smtp" => await SmtpAsync(front, settings),
                 _ => null
             };
-            if (login is null) return;
+            if (login is null)
+            {
+                return;
+            }
 
             IPEndPoint? endpoint;
             try
@@ -90,13 +93,19 @@ internal static class MailSession
 
     private static IEnumerable<string> Capabilities(MailSettings settings)
     {
-        foreach (var capability in settings.Capabilities)
+        foreach (string capability in settings.Capabilities)
         {
-            var text = capability.Trim();
-            if (!Valid(text) || text.StartsWith('.')) continue;
-            var name = text.Split([' ', '='], 2)[0].ToUpperInvariant();
+            string text = capability.Trim();
+            if (!Valid(text) || text.StartsWith('.'))
+            {
+                continue;
+            }
+
+            string name = text.Split([' ', '='], 2)[0].ToUpperInvariant();
             if (name is not ("STARTTLS" or "STLS" or "AUTH" or "SASL" or "LOGINDISABLED"))
+            {
                 yield return text;
+            }
         }
     }
 
@@ -106,15 +115,21 @@ internal static class MailSession
         string? user = null;
         while (true)
         {
-            var (command, args) = Command(await client.ReadAsync());
+            (string? command, string? args) = Command(await client.ReadAsync());
             switch (command)
             {
                 case "CAPA" when args.Length == 0:
                     await client.SendAsync("+OK Capability list follows");
                     await client.SendAsync("USER");
                     await client.SendAsync("SASL PLAIN LOGIN");
-                    foreach (var cap in Capabilities(settings))
-                        if (!cap.Equals("USER", StringComparison.OrdinalIgnoreCase)) await client.SendAsync(cap);
+                    foreach (string cap in Capabilities(settings))
+                    {
+                        if (!cap.Equals("USER", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await client.SendAsync(cap);
+                        }
+                    }
+
                     await client.SendAsync(".");
                     break;
                 case "USER" when Valid(args) && !args.Contains(' '):
@@ -130,8 +145,12 @@ internal static class MailSession
                     await client.SendAsync(".");
                     break;
                 case "AUTH":
-                    var login = await SaslAsync(client, args, "+");
-                    if (login is not null && !login.User.Any(char.IsWhiteSpace)) return login;
+                    Login? login = await SaslAsync(client, args, "+");
+                    if (login is not null && !login.User.Any(char.IsWhiteSpace))
+                    {
+                        return login;
+                    }
+
                     await client.SendAsync("-ERR Invalid authentication");
                     return null;
                 case "NOOP" when args.Length == 0:
@@ -153,7 +172,7 @@ internal static class MailSession
         await client.SendAsync($"* OK {settings.ServerName} IMAP ready");
         while (true)
         {
-            var line = await client.ReadAsync();
+            string line = await client.ReadAsync();
             int space = line.IndexOf(' ');
             if (space <= 0 || line[..space].Any(c => c is < '!' or > '~' || "(){%*+\\\"".Contains(c)))
             {
@@ -161,11 +180,11 @@ internal static class MailSession
                 return null;
             }
             string tag = line[..space];
-            var (command, args) = Command(line[(space + 1)..]);
+            (string? command, string? args) = Command(line[(space + 1)..]);
             switch (command)
             {
                 case "CAPABILITY" when args.Length == 0:
-                    var caps = new[] { "IMAP4rev1", "AUTH=PLAIN", "AUTH=LOGIN", "SASL-IR" }
+                    IEnumerable<string> caps = new[] { "IMAP4rev1", "AUTH=PLAIN", "AUTH=LOGIN", "SASL-IR" }
                         .Concat(Capabilities(settings)).Distinct(StringComparer.OrdinalIgnoreCase);
                     await client.SendAsync("* CAPABILITY " + string.Join(' ', caps));
                     break;
@@ -177,15 +196,22 @@ internal static class MailSession
                     return null;
                 case "LOGIN":
                     int position = 0;
-                    var user = ImapString(args, ref position);
+                    string? user = ImapString(args, ref position);
                     if (user is not null && position < args.Length && args[position++] == ' ' &&
                         ImapString(args, ref position) is { } password && position == args.Length)
+                    {
                         return new Login(user, password, tag);
+                    }
+
                     await client.SendAsync($"{tag} BAD Invalid LOGIN arguments");
                     return null;
                 case "AUTHENTICATE":
-                    var login = await SaslAsync(client, args, "+");
-                    if (login is not null) return login with { Tag = tag };
+                    Login? login = await SaslAsync(client, args, "+");
+                    if (login is not null)
+                    {
+                        return login with { Tag = tag };
+                    }
+
                     await client.SendAsync($"{tag} BAD Invalid authentication");
                     return null;
                 default:
@@ -198,12 +224,22 @@ internal static class MailSession
 
     private static string? ImapString(string text, ref int position)
     {
-        if (position >= text.Length) return null;
+        if (position >= text.Length)
+        {
+            return null;
+        }
+
         if (text[position] != '"')
         {
             int start = position;
             while (position < text.Length && text[position] != ' ')
-                if ("(){%*\\\"".Contains(text[position++])) return null;
+            {
+                if ("(){%*\\\"".Contains(text[position++]))
+                {
+                    return null;
+                }
+            }
+
             return text[start..position];
         }
         position++;
@@ -211,13 +247,21 @@ internal static class MailSession
         while (position < text.Length)
         {
             char c = text[position++];
-            if (c == '"') return value.ToString();
+            if (c == '"')
+            {
+                return value.ToString();
+            }
+
             if (c == '\\')
             {
-                if (position == text.Length || text[position] is not ('\\' or '"')) return null;
+                if (position == text.Length || text[position] is not ('\\' or '"'))
+                {
+                    return null;
+                }
+
                 c = text[position++];
             }
-            value.Append(c);
+            _ = value.Append(c);
         }
         return null;
     }
@@ -228,12 +272,16 @@ internal static class MailSession
         bool greeted = false;
         while (true)
         {
-            var (command, args) = Command(await client.ReadAsync());
+            (string? command, string? args) = Command(await client.ReadAsync());
             switch (command)
             {
                 case "EHLO" when Valid(args):
                     await client.SendAsync($"250-{settings.ServerName}");
-                    foreach (var cap in Capabilities(settings)) await client.SendAsync("250-" + cap);
+                    foreach (string cap in Capabilities(settings))
+                    {
+                        await client.SendAsync("250-" + cap);
+                    }
+
                     await client.SendAsync("250 AUTH PLAIN LOGIN");
                     greeted = true;
                     break;
@@ -242,8 +290,12 @@ internal static class MailSession
                     greeted = true;
                     break;
                 case "AUTH" when greeted:
-                    var login = await SaslAsync(client, args, "334");
-                    if (login is not null) return login;
+                    Login? login = await SaslAsync(client, args, "334");
+                    if (login is not null)
+                    {
+                        return login;
+                    }
+
                     await client.SendAsync("501 5.5.2 Invalid authentication");
                     return null;
                 case "AUTH":
@@ -271,8 +323,12 @@ internal static class MailSession
 
     private static async Task<Login?> SaslAsync(Connection client, string args, string prefix)
     {
-        var (mechanism, initial) = Command(args);
-        if (mechanism is not ("PLAIN" or "LOGIN")) return null;
+        (string? mechanism, string? initial) = Command(args);
+        if (mechanism is not ("PLAIN" or "LOGIN"))
+        {
+            return null;
+        }
+
         if (initial.Length == 0)
         {
             await client.SendAsync(prefix + (mechanism == "LOGIN" ? " VXNlcm5hbWU6" : " "));
@@ -280,15 +336,23 @@ internal static class MailSession
         }
         try
         {
-            if (initial.Any(char.IsWhiteSpace)) return null;
+            if (initial.Any(char.IsWhiteSpace))
+            {
+                return null;
+            }
+
             string decoded = Utf8.GetString(Convert.FromBase64String(initial));
             if (mechanism == "PLAIN")
             {
-                var fields = decoded.Split('\0');
+                string[] fields = decoded.Split('\0');
                 return fields.Length == 3 && (fields[0].Length == 0 || fields[0] == fields[1])
                     ? new Login(fields[1], fields[2]) : null;
             }
-            if (!Valid(decoded)) return null;
+            if (!Valid(decoded))
+            {
+                return null;
+            }
+
             await client.SendAsync(prefix + " UGFzc3dvcmQ6");
             string response = await client.ReadAsync();
             return response.Any(char.IsWhiteSpace) ? null : new Login(decoded, Utf8.GetString(Convert.FromBase64String(response)));
@@ -317,10 +381,17 @@ internal static class MailSession
                     if (reply.StartsWith("* ", StringComparison.Ordinal))
                     {
                         if (reply.StartsWith("* BYE", StringComparison.OrdinalIgnoreCase) || reply.EndsWith('}'))
+                        {
                             throw new InvalidDataException();
+                        }
+
                         continue;
                     }
-                    if (!reply.StartsWith(login.Tag + " ", StringComparison.Ordinal)) throw new InvalidDataException();
+                    if (!reply.StartsWith(login.Tag + " ", StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException();
+                    }
+
                     RequireStatus(reply[(login.Tag.Length + 1)..], "OK");
                     return;
                 }
@@ -331,7 +402,7 @@ internal static class MailSession
                 await SmtpReplyAsync(upstream, "250");
                 if (settings.SmtpAuth)
                 {
-                    var payload = Utf8.GetBytes($"\0{login.User}\0{login.Password}");
+                    byte[] payload = Utf8.GetBytes($"\0{login.User}\0{login.Password}");
                     await upstream.SendAsync("AUTH PLAIN " + Convert.ToBase64String(payload));
                     await SmtpReplyAsync(upstream, "235");
                 }
@@ -341,13 +412,19 @@ internal static class MailSession
         }
     }
 
-    private static string Quote(string text) => "\"" + text.Replace("\\", "\\\\", StringComparison.Ordinal)
+    private static string Quote(string text)
+    {
+        return "\"" + text.Replace("\\", "\\\\", StringComparison.Ordinal)
         .Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+    }
 
     private static void RequireStatus(string line, string status)
     {
         if (!line.Equals(status, StringComparison.OrdinalIgnoreCase) &&
-            !line.StartsWith(status + " ", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+            !line.StartsWith(status + " ", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException();
+        }
     }
 
     private static async Task SmtpReplyAsync(Connection upstream, string status)
@@ -355,9 +432,20 @@ internal static class MailSession
         for (int i = 0; i < 100; i++)
         {
             string line = await upstream.ReadAsync();
-            if (!line.StartsWith(status, StringComparison.Ordinal)) throw new InvalidDataException();
-            if (line.Length == 3 || line[3] == ' ') return;
-            if (line[3] != '-') throw new InvalidDataException();
+            if (!line.StartsWith(status, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException();
+            }
+
+            if (line.Length == 3 || line[3] == ' ')
+            {
+                return;
+            }
+
+            if (line[3] != '-')
+            {
+                throw new InvalidDataException();
+            }
         }
         throw new InvalidDataException();
     }
@@ -377,7 +465,11 @@ internal static class MailSession
                 int lf = Array.IndexOf(_buffer, (byte)'\n', scan, _end - scan);
                 if (lf >= 0)
                 {
-                    if (lf == _start || _buffer[lf - 1] != '\r') throw new InvalidDataException();
+                    if (lf == _start || _buffer[lf - 1] != '\r')
+                    {
+                        throw new InvalidDataException();
+                    }
+
                     string line = Utf8.GetString(_buffer, _start, lf - _start - 1);
                     _start = lf + 1;
                     return line.Any(char.IsControl) ? throw new InvalidDataException() : line;
@@ -388,17 +480,29 @@ internal static class MailSession
                     _end -= _start;
                     _start = 0;
                 }
-                if (_end == MaxLine) throw new InvalidDataException();
+                if (_end == MaxLine)
+                {
+                    throw new InvalidDataException();
+                }
+
                 scan = _end;
                 int count = await stream.ReadAsync(_buffer.AsMemory(_end), token);
-                if (count == 0) throw new EndOfStreamException();
+                if (count == 0)
+                {
+                    throw new EndOfStreamException();
+                }
+
                 _end += count;
             }
         }
 
         public async Task SendAsync(string line)
         {
-            if (line.Any(char.IsControl) || Utf8.GetByteCount(line) > MaxLine - 2) throw new InvalidDataException();
+            if (line.Any(char.IsControl) || Utf8.GetByteCount(line) > MaxLine - 2)
+            {
+                throw new InvalidDataException();
+            }
+
             await stream.WriteAsync(Utf8.GetBytes(line + "\r\n"), token);
             await stream.FlushAsync(token);
         }
@@ -418,7 +522,10 @@ internal static class MailSession
                     }
                     _start = 0;
                     _end = await stream.ReadAsync(_buffer, token);
-                    if (_end == 0) break;
+                    if (_end == 0)
+                    {
+                        break;
+                    }
                 }
                 if (backend is not null)
                 {

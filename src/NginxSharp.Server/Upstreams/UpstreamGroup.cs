@@ -65,13 +65,13 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
         }
     }
 
-    internal void Acquire() => Interlocked.Increment(ref _active);
+    internal void Acquire() => _ = Interlocked.Increment(ref _active);
 
     /// <summary>Releases the peer and records the outcome (like <c>ngx_http_upstream_free_round_robin_peer</c>).</summary>
     public void Release(bool failed)
     {
-        Interlocked.Decrement(ref _active);
-        var now = Stopwatch.GetTimestamp();
+        _ = Interlocked.Decrement(ref _active);
+        long now = Stopwatch.GetTimestamp();
         lock (_lock)
         {
             if (failed)
@@ -100,7 +100,7 @@ public sealed class UpstreamGroup
     private readonly Lock _lock = new();
     private readonly UpstreamPeer[] _primary;
     private readonly UpstreamPeer[] _backup;
-    private (uint Hash, UpstreamPeer Peer)[]? _ring;
+    private readonly (uint Hash, UpstreamPeer Peer)[]? _ring;
 
     public UpstreamGroup(string name, IReadOnlyList<UpstreamPeer> peers, BalancerKind balancer, ComplexValue? hashKey = null, bool consistent = false, bool randomTwo = false, bool isImplicit = false)
     {
@@ -139,9 +139,9 @@ public sealed class UpstreamGroup
     /// <summary>Selects the next peer not in <paramref name="tried"/>; returns <see langword="null"/> when no live peer is left ("no live upstreams").</summary>
     public UpstreamPeer? Select(RequestContext ctx, IReadOnlySet<UpstreamPeer> tried)
     {
-        var now = Stopwatch.GetTimestamp();
-        var single = _primary.Length + _backup.Length == 1;
-        var peer = Select(_primary, ctx, tried, now, single) ?? Select(_backup, ctx, tried, now, single);
+        long now = Stopwatch.GetTimestamp();
+        bool single = _primary.Length + _backup.Length == 1;
+        UpstreamPeer? peer = Select(_primary, ctx, tried, now, single) ?? Select(_backup, ctx, tried, now, single);
         peer?.Acquire();
         return peer;
     }
@@ -161,17 +161,17 @@ public sealed class UpstreamGroup
             {
                 case BalancerKind.IpHash when peers == _primary:
                     {
-                        var bytes = ctx.RemoteAddress.GetAddressBytes();
-                        var key = bytes.Length == 4 ? bytes.AsSpan(0, 3) : bytes.AsSpan();
-                        var hash = 89u;
-                        for (var attempt = 0; attempt < 20; attempt++)
+                        byte[] bytes = ctx.RemoteAddress.GetAddressBytes();
+                        Span<byte> key = bytes.Length == 4 ? bytes.AsSpan(0, 3) : bytes.AsSpan();
+                        uint hash = 89u;
+                        for (int attempt = 0; attempt < 20; attempt++)
                         {
-                            foreach (var b in key)
+                            foreach (byte b in key)
                             {
                                 hash = ((hash * 113) + b) % 6271;
                             }
 
-                            var p = ByWeight(peers, hash);
+                            UpstreamPeer p = ByWeight(peers, hash);
                             if (Usable(p))
                             {
                                 return p;
@@ -183,14 +183,14 @@ public sealed class UpstreamGroup
 
                 case BalancerKind.Hash when peers == _primary && HashKey is not null:
                     {
-                        var hash = Crc32.Compute(HashKey.Evaluate(ctx));
+                        uint hash = Crc32.Compute(HashKey.Evaluate(ctx));
                         if (_ring is { Length: > 0 } ring)
                         {
-                            var index = Array.BinarySearch(ring, (hash, (UpstreamPeer)null!), RingComparer.Instance);
+                            int index = Array.BinarySearch(ring, (hash, null!), RingComparer.Instance);
                             index = index < 0 ? ~index : index;
-                            for (var i = 0; i < ring.Length; i++)
+                            for (int i = 0; i < ring.Length; i++)
                             {
-                                var p = ring[(index + i) % ring.Length].Peer;
+                                UpstreamPeer p = ring[(index + i) % ring.Length].Peer;
                                 if (Usable(p))
                                 {
                                     return p;
@@ -200,9 +200,9 @@ public sealed class UpstreamGroup
                             return null;
                         }
 
-                        for (var attempt = 0; attempt < 20; attempt++)
+                        for (int attempt = 0; attempt < 20; attempt++)
                         {
-                            var p = ByWeight(peers, hash);
+                            UpstreamPeer p = ByWeight(peers, hash);
                             if (Usable(p))
                             {
                                 return p;
@@ -219,19 +219,19 @@ public sealed class UpstreamGroup
 
                 case BalancerKind.Random:
                     {
-                        var candidates = peers.Where(Usable).ToArray();
+                        UpstreamPeer[] candidates = peers.Where(Usable).ToArray();
                         if (candidates.Length == 0)
                         {
                             return null;
                         }
 
-                        var first = ByWeight(candidates, (uint)Random.Shared.Next());
+                        UpstreamPeer first = ByWeight(candidates, (uint)Random.Shared.Next());
                         if (!RandomTwo || candidates.Length == 1)
                         {
                             return first;
                         }
 
-                        var second = ByWeight(candidates, (uint)Random.Shared.Next());
+                        UpstreamPeer second = ByWeight(candidates, (uint)Random.Shared.Next());
                         return (long)second.Active * first.Weight < (long)first.Active * second.Weight ? second : first;
                     }
 
@@ -245,8 +245,8 @@ public sealed class UpstreamGroup
     private static UpstreamPeer? RoundRobin(IEnumerable<UpstreamPeer> peers, Func<UpstreamPeer, bool> usable, long now)
     {
         UpstreamPeer? best = null;
-        var total = 0;
-        foreach (var p in peers)
+        int total = 0;
+        foreach (UpstreamPeer p in peers)
         {
             if (!usable(p))
             {
@@ -284,7 +284,7 @@ public sealed class UpstreamGroup
     {
         UpstreamPeer? best = null;
         List<UpstreamPeer> ties = [];
-        foreach (var p in peers)
+        foreach (UpstreamPeer p in peers)
         {
             if (!usable(p))
             {
@@ -308,9 +308,9 @@ public sealed class UpstreamGroup
 
     private static UpstreamPeer ByWeight(UpstreamPeer[] peers, uint hash)
     {
-        var total = peers.Sum(p => p.Weight);
-        var w = (int)(hash % (uint)Math.Max(1, total));
-        foreach (var p in peers)
+        int total = peers.Sum(p => p.Weight);
+        int w = (int)(hash % (uint)Math.Max(1, total));
+        foreach (UpstreamPeer p in peers)
         {
             w -= p.Weight;
             if (w < 0)
@@ -325,9 +325,9 @@ public sealed class UpstreamGroup
     private static (uint, UpstreamPeer)[] BuildRing(UpstreamPeer[] peers)
     {
         List<(uint, UpstreamPeer)> points = [];
-        foreach (var p in peers)
+        foreach (UpstreamPeer p in peers)
         {
-            for (var i = 0; i < 160 * p.Weight; i++)
+            for (int i = 0; i < 160 * p.Weight; i++)
             {
                 points.Add((Crc32.Compute($"{p.Address}\0{i}"), p));
             }
@@ -351,8 +351,8 @@ internal static class Crc32
 
     public static uint Compute(string text)
     {
-        var crc = 0xFFFFFFFFu;
-        foreach (var b in System.Text.Encoding.UTF8.GetBytes(text))
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(text))
         {
             crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
         }
@@ -362,11 +362,11 @@ internal static class Crc32
 
     private static uint[] CreateTable()
     {
-        var table = new uint[256];
-        for (var n = 0u; n < 256; n++)
+        uint[] table = new uint[256];
+        for (uint n = 0u; n < 256; n++)
         {
-            var c = n;
-            for (var k = 0; k < 8; k++)
+            uint c = n;
+            for (int k = 0; k < 8; k++)
             {
                 c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
             }

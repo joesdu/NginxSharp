@@ -9,11 +9,11 @@ public static class SpecialResponses
 {
     private const string MsiePadding = "";
 
-    public static bool HasBody(int status) => status >= 300 && status is not (304 or 204);
+    public static bool HasBody(int status) => status is >= 300 and not (304 or 204);
 
     public static byte[] Page(int status, string serverTokens)
     {
-        var reason = status switch
+        string reason = status switch
         {
             494 => "Request Header Or Cookie Too Large",
             495 => "The SSL certificate error",
@@ -22,9 +22,9 @@ public static class SpecialResponses
             499 => "Client Closed Request",
             _ => ReasonPhrases.GetReasonPhrase(status),
         };
-        var title = string.IsNullOrEmpty(reason) ? status.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{status} {reason}";
-        var signature = System.Net.WebUtility.HtmlEncode(HeadersFilter.ServerSignature(serverTokens));
-        var html = $"<html>\r\n<head><title>{title}</title></head>\r\n<body>\r\n<center><h1>{title}</h1></center>\r\n<hr><center>{signature}</center>\r\n</body>\r\n</html>\r\n{MsiePadding}";
+        string title = string.IsNullOrEmpty(reason) ? status.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{status} {reason}";
+        string signature = System.Net.WebUtility.HtmlEncode(HeadersFilter.ServerSignature(serverTokens));
+        string html = $"<html>\r\n<head><title>{title}</title></head>\r\n<body>\r\n<center><h1>{title}</h1></center>\r\n<hr><center>{signature}</center>\r\n</body>\r\n</html>\r\n{MsiePadding}";
         return Encoding.ASCII.GetBytes(html);
     }
 }

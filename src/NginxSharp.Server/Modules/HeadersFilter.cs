@@ -13,19 +13,22 @@ public static class HeadersFilter
 
     public static readonly string ProductVersion = typeof(HeadersFilter).Assembly.GetName().Version?.ToString(3) ?? "0.1.3";
 
-    internal static string ServerSignature(string tokens) => tokens switch
+    internal static string ServerSignature(string tokens)
     {
-        "on" or "build" => $"{ProductName}/{ProductVersion}",
-        "off" or "" => ProductName,
-        _ => tokens,
-    };
+        return tokens switch
+        {
+            "on" or "build" => $"{ProductName}/{ProductVersion}",
+            "off" or "" => ProductName,
+            _ => tokens,
+        };
+    }
 
     public static void Apply(RequestContext ctx)
     {
-        var loc = ctx.Location ?? ctx.Server?.DefaultLocation;
-        var response = ctx.Response;
-        var headers = response.Headers;
-        var status = response.StatusCode;
+        LocationConfig? loc = ctx.Location ?? ctx.Server?.DefaultLocation;
+        HttpResponse response = ctx.Response;
+        IHeaderDictionary headers = response.Headers;
+        int status = response.StatusCode;
         ctx.Status = status;
 
         headers.Server = ServerSignature(loc?.ServerTokens ?? "on");
@@ -36,20 +39,20 @@ public static class HeadersFilter
 
         ApplyCharset(loc, response);
 
-        var success = status is 200 or 201 or 204 or 206 or 301 or 302 or 303 or 304 or 307 or 308;
+        bool success = status is 200 or 201 or 204 or 206 or 301 or 302 or 303 or 304 or 307 or 308;
         if (success && loc.Expires is { Kind: not ExpiresKind.Off } expires)
         {
             ApplyExpires(expires, headers);
         }
 
-        foreach (var rule in loc.AddHeaders)
+        foreach (HeaderRule rule in loc.AddHeaders)
         {
             if (!success && !rule.Always)
             {
                 continue;
             }
 
-            var value = rule.Value.Evaluate(ctx);
+            string value = rule.Value.Evaluate(ctx);
             if (value.Length == 0)
             {
                 continue;
@@ -73,7 +76,7 @@ public static class HeadersFilter
             return;
         }
 
-        var media = response.ContentType.Split(';')[0].Trim().ToLowerInvariant();
+        string media = response.ContentType.Split(';')[0].Trim().ToLowerInvariant();
         if (loc.CharsetTypes.Contains(media) || loc.CharsetTypes.Contains("*"))
         {
             response.ContentType = $"{response.ContentType}; charset={loc.Charset}";
@@ -94,15 +97,15 @@ public static class HeadersFilter
                 return;
         }
 
-        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         DateTimeOffset expiresAt;
         switch (rule.Kind)
         {
-            case ExpiresKind.Modified when DateTimeOffset.TryParse(headers.LastModified.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var lm):
+            case ExpiresKind.Modified when DateTimeOffset.TryParse(headers.LastModified.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset lm):
                 expiresAt = lm + rule.Time;
                 break;
             case ExpiresKind.Daily:
-                var today = new DateTimeOffset(DateTime.Today, DateTimeOffset.Now.Offset) + rule.Time;
+                DateTimeOffset today = new DateTimeOffset(DateTime.Today, DateTimeOffset.Now.Offset) + rule.Time;
                 expiresAt = (today <= DateTimeOffset.Now ? today.AddDays(1) : today).ToUniversalTime();
                 break;
             default:
@@ -111,7 +114,7 @@ public static class HeadersFilter
         }
 
         headers.Expires = expiresAt.ToString("R", CultureInfo.InvariantCulture);
-        var seconds = (long)(expiresAt - now).TotalSeconds;
+        long seconds = (long)(expiresAt - now).TotalSeconds;
         headers[HeaderNames.CacheControl] = seconds <= 0 && rule.Kind == ExpiresKind.Access && rule.Time < TimeSpan.Zero
             ? "no-cache"
             : $"max-age={Math.Max(0, seconds)}";

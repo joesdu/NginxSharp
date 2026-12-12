@@ -15,7 +15,8 @@ internal static class MailAuth
         AllowAutoRedirect = false,
         MaxResponseHeadersLength = 16,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-    }) { Timeout = Timeout.InfiniteTimeSpan };
+    })
+    { Timeout = Timeout.InfiniteTimeSpan };
 
     public static async Task<IPEndPoint?> AuthenticateAsync(MailSettings settings, IPEndPoint peer, string user, string password, CancellationToken token)
     {
@@ -33,12 +34,16 @@ internal static class MailAuth
         request.Headers.Add("Auth-Pass", Uri.EscapeDataString(password));
         request.Headers.Add("Auth-Login-Attempt", "1");
         request.Headers.Add("Client-IP", peer.Address.ToString());
-        if (settings.Tls is not null) request.Headers.Add("Auth-SSL", "on");
-        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        string? Header(string name) => response.Headers.TryGetValues(name, out var values) && values.ToArray() is [var single] ? single : null;
+        if (settings.Tls is not null)
+        {
+            request.Headers.Add("Auth-SSL", "on");
+        }
+
+        using HttpResponseMessage response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        string? Header(string name) => response.Headers.TryGetValues(name, out IEnumerable<string>? values) && values.ToArray() is [var single] ? single : null;
         return response.StatusCode != HttpStatusCode.OK || Header("Auth-Status") != "OK" ||
-            !IPAddress.TryParse(Header("Auth-Server"), out var address) || !IPAddress.IsLoopback(address) ||
-            !ushort.TryParse(Header("Auth-Port"), out var port) || port == 0 || port == settings.Endpoint.Port ||
+            !IPAddress.TryParse(Header("Auth-Server"), out IPAddress? address) || !IPAddress.IsLoopback(address) ||
+            !ushort.TryParse(Header("Auth-Port"), out ushort port) || port == 0 || port == settings.Endpoint.Port ||
             response.Headers.Contains("Auth-User") || response.Headers.Contains("Auth-Pass")
             ? null
             : new IPEndPoint(address, port);

@@ -30,26 +30,26 @@ public sealed class UpstreamResolver(IReadOnlyDictionary<string, UpstreamGroup> 
             return (null, $"invalid URL prefix in \"{url}\"");
         }
 
-        var rest = url[(scheme.Length + 3)..];
+        string rest = url[(scheme.Length + 3)..];
         if (rest.StartsWith("unix:", StringComparison.Ordinal))
         {
             return (null, $"unix domain sockets are not supported in \"{url}\"");
         }
 
-        var slash = rest.IndexOf('/', StringComparison.Ordinal);
-        var hostPort = slash < 0 ? rest : rest[..slash];
-        var uri = slash < 0 ? null : rest[slash..];
+        int slash = rest.IndexOf('/', StringComparison.Ordinal);
+        string hostPort = slash < 0 ? rest : rest[..slash];
+        string? uri = slash < 0 ? null : rest[slash..];
         if (hostPort.Length == 0)
         {
             return (null, $"no host in \"{url}\"");
         }
 
-        var defaultPort = scheme == "https" ? 443 : 80;
+        int defaultPort = scheme == "https" ? 443 : 80;
         string host;
         int port;
-        var hasPort = false;
-        var bracket = hostPort.LastIndexOf(']');
-        var colon = hostPort.LastIndexOf(':');
+        bool hasPort = false;
+        int bracket = hostPort.LastIndexOf(']');
+        int colon = hostPort.LastIndexOf(':');
         if (colon > bracket)
         {
             host = hostPort[..colon];
@@ -66,15 +66,15 @@ public sealed class UpstreamResolver(IReadOnlyDictionary<string, UpstreamGroup> 
             port = defaultPort;
         }
 
-        if (!hasPort && named.TryGetValue(host, out var group))
+        if (!hasPort && named.TryGetValue(host, out UpstreamGroup? group))
         {
             return (new ProxyTarget(scheme, group, uri, host, port.ToString(CultureInfo.InvariantCulture)), null);
         }
 
-        var proxyHost = port == defaultPort ? host : $"{host}:{port}";
-        var key = $"{scheme}://{host}:{port}";
-        var bareHost = host.Trim('[', ']');
-        var implicitGroup = _implicit.GetOrAdd(key, _ => new UpstreamGroup(proxyHost, [new UpstreamPeer(bareHost, port, 1, 1, TimeSpan.FromSeconds(10), false, false)], BalancerKind.RoundRobin, isImplicit: true));
+        string proxyHost = port == defaultPort ? host : $"{host}:{port}";
+        string key = $"{scheme}://{host}:{port}";
+        string bareHost = host.Trim('[', ']');
+        UpstreamGroup implicitGroup = _implicit.GetOrAdd(key, _ => new UpstreamGroup(proxyHost, [new UpstreamPeer(bareHost, port, 1, 1, TimeSpan.FromSeconds(10), false, false)], BalancerKind.RoundRobin, isImplicit: true));
         return (new ProxyTarget(scheme, implicitGroup, uri, proxyHost, port.ToString(CultureInfo.InvariantCulture)), null);
     }
 }

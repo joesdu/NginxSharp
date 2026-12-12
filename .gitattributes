@@ -1,4 +1,101 @@
-* text=auto
-*.cs text eol=crlf
-*.conf text eol=lf
-mime.types text eol=lf
+###############################################################################
+# Normalize line endings, and check text files out as LF on every platform so
+# the working tree matches .editorconfig's `end_of_line = lf`.
+#
+# Plain `text=auto` is not enough: Git for Windows ships core.autocrlf=true, so
+# a Windows checkout turns into CRLF. Wherever Roslyn's formatter has to rebuild
+# whitespace (e.g. a comment line between `=>` and the expression body) it
+# writes the newline from end_of_line, so those CRLFs get reported as IDE0055
+# "Fix formatting" -- a build error under CI's -warnaserror on windows-latest,
+# and a formatting hint in the IDE that changes nothing visible. An eol
+# attribute overrides core.autocrlf.
+###############################################################################
+* text=auto eol=lf
+
+###############################################################################
+# Set default behavior for command prompt diff.
+#
+# This is need for earlier builds of msysgit that does not have it on by
+# default for csharp files.
+# Note: This is only used by command line
+###############################################################################
+#*.cs     diff=csharp
+
+###############################################################################
+# Set the merge driver for project and solution files
+#
+# Merging from the command prompt will add diff markers to the files if there
+# are conflicts (Merging from VS is not affected by the settings below, in VS
+# the diff markers are never inserted). Diff markers may cause the following 
+# file extensions to fail to load in VS. An alternative would be to treat
+# these files as binary and thus will always conflict and require user
+# intervention with every merge. To do so, just uncomment the entries below
+###############################################################################
+#*.sln       merge=binary
+#*.csproj    merge=binary
+#*.vbproj    merge=binary
+#*.vcxproj   merge=binary
+#*.vcproj    merge=binary
+#*.dbproj    merge=binary
+#*.fsproj    merge=binary
+#*.lsproj    merge=binary
+#*.wixproj   merge=binary
+#*.modelproj merge=binary
+#*.sqlproj   merge=binary
+#*.wwaproj   merge=binary
+
+###############################################################################
+# behavior for image files
+#
+# image files are treated as binary by default.
+###############################################################################
+#*.jpg   binary
+#*.png   binary
+#*.gif   binary
+
+###############################################################################
+# diff behavior for common document formats
+# 
+# Convert binary document formats to text before diffing them. This feature
+# is only available from the command line. Turn it on by uncommenting the 
+# entries below.
+###############################################################################
+#*.doc   diff=astextplain
+#*.DOC   diff=astextplain
+#*.docx  diff=astextplain
+#*.DOCX  diff=astextplain
+#*.dot   diff=astextplain
+#*.DOT   diff=astextplain
+#*.pdf   diff=astextplain
+#*.PDF   diff=astextplain
+#*.rtf   diff=astextplain
+#*.RTF   diff=astextplain
+
+###############################################################################
+# Packaging scripts and rpm specs must keep LF endings: they are consumed on
+# CI's Linux runners, where a CRLF shebang fails with
+# "bad interpreter: /usr/bin/env^M" and rpmbuild reads the trailing carriage
+# return into every spec field.
+###############################################################################
+*.sh      text eol=lf
+*.spec    text eol=lf
+*.spec.in text eol=lf
+AppRun    text eol=lf
+
+###############################################################################
+# PowerShell: leave eol unspecified so core.autocrlf decides -- CRLF on Windows
+# (as .editorconfig asks), LF elsewhere, where scripts/ssh/Update-PublicApi.ps1
+# is run through its `#!/usr/bin/env pwsh` shebang and a CRLF would break it.
+# Batch files must be CRLF: cmd.exe mis-parses labels in LF batch files.
+###############################################################################
+*.ps1  !eol
+*.psm1 !eol
+*.psd1 !eol
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+
+###############################################################################
+# Brotli-compressed data (the X server's bundled fonts, see
+# src/VelaShell.XServer/Fonts/Data/README.md): never touch line endings.
+###############################################################################
+*.br      binary

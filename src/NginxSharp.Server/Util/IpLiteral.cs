@@ -9,9 +9,11 @@ namespace NginxSharp.Server.Util;
 internal static class IpLiteral
 {
     // IPAddress.TryParse also accepts legacy octal, hexadecimal and single-number IPv4 forms.
-    public static bool ValidAddress(ReadOnlySpan<char> text, IPAddress ip) =>
-        ip.AddressFamily == AddressFamily.InterNetwork ? text.SequenceEqual(ip.ToString()) :
+    public static bool ValidAddress(ReadOnlySpan<char> text, IPAddress ip)
+    {
+        return ip.AddressFamily == AddressFamily.InterNetwork ? text.SequenceEqual(ip.ToString()) :
         !text.Contains('%') && !text.Contains('[');
+    }
 
     public static bool ValidEndpoint(ReadOnlySpan<char> text, IPEndPoint peer)
     {
@@ -20,15 +22,15 @@ internal static class IpLiteral
             return !text.Contains('%') && (text[0] != '[' || peer.Port != 0 || text[^1] == ']');
         }
 
-        var colon = text.IndexOf(':');
+        int colon = text.IndexOf(':');
         return colon < 0 ? ValidAddress(text, peer.Address) : peer.Port != 0 && ValidAddress(text[..colon], peer.Address);
     }
 
     public static IPNetwork Network(string text, Directive origin)
     {
-        var slash = text.IndexOf('/', StringComparison.Ordinal);
-        var literal = slash < 0 ? text : text[..slash];
-        if (IPAddress.TryParse(literal, out var ip) && ValidAddress(literal, ip))
+        int slash = text.IndexOf('/', StringComparison.Ordinal);
+        string literal = slash < 0 ? text : text[..slash];
+        if (IPAddress.TryParse(literal, out IPAddress? ip) && ValidAddress(literal, ip))
         {
             if (slash < 0)
             {
@@ -36,7 +38,7 @@ internal static class IpLiteral
             }
 
             if (int.TryParse(text.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _) &&
-                TryParseLooseNetwork(text, out var network))
+                TryParseLooseNetwork(text, out IPNetwork network))
             {
                 return network;
             }
@@ -49,21 +51,21 @@ internal static class IpLiteral
     internal static bool TryParseLooseNetwork(string value, out IPNetwork network)
     {
         network = default;
-        var parts = value.Split('/');
-        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var ip) || !int.TryParse(parts[1], out var bits))
+        string[] parts = value.Split('/');
+        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out IPAddress? ip) || !int.TryParse(parts[1], out int bits))
         {
             return false;
         }
 
-        var bytes = ip.GetAddressBytes();
+        byte[] bytes = ip.GetAddressBytes();
         if (bits < 0 || bits > bytes.Length * 8)
         {
             return false;
         }
 
-        for (var i = 0; i < bytes.Length; i++)
+        for (int i = 0; i < bytes.Length; i++)
         {
-            var keep = Math.Clamp(bits - (i * 8), 0, 8);
+            int keep = Math.Clamp(bits - (i * 8), 0, 8);
             bytes[i] &= (byte)(0xFF << (8 - keep));
         }
 

@@ -5,7 +5,6 @@ using System.Net.WebSockets;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 
 namespace NginxSharp.Tests.Server;
 
@@ -17,8 +16,8 @@ public sealed class IntegrationTests(TestContext testContext)
     [TestMethod]
     public async Task CustomServerSignatureIsInheritedAndEscapedOnErrorPages()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http {
                 server_tokens Apple;
                 server {
@@ -28,10 +27,10 @@ public sealed class IntegrationTests(TestContext testContext)
                 }
             }
             """);
-        using var client = RunningServer.Client(port);
-        using var success = await client.GetAsync("/", Token);
+        using HttpClient client = RunningServer.Client(port);
+        using HttpResponseMessage success = await client.GetAsync("/", Token);
         Assert.AreEqual("Apple", Assert.ContainsSingle(success.Headers.GetValues("Server")));
-        using var missing = await client.GetAsync("/missing", Token);
+        using HttpResponseMessage missing = await client.GetAsync("/missing", Token);
         Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.AreEqual("A & B", missing.Headers.Server.ToString());
         Assert.Contains("<center>A &amp; B</center>", await missing.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);
@@ -39,19 +38,19 @@ public sealed class IntegrationTests(TestContext testContext)
 
     private static void SiteFiles(TempDir dir)
     {
-        dir.Write("html/index.html", "<h1>home</h1>");
-        dir.Write("html/app/index.html", "<h1>spa</h1>");
-        dir.Write("html/style.css", new string('a', 4096));
-        dir.Write("html/404.html", "custom not found");
-        dir.Write("html/secret/data.txt", "classified");
-        dir.Write("conf/htpasswd", "alice:{PLAIN}wonderland\n");
+        _ = dir.Write("html/index.html", "<h1>home</h1>");
+        _ = dir.Write("html/app/index.html", "<h1>spa</h1>");
+        _ = dir.Write("html/style.css", new string('a', 4096));
+        _ = dir.Write("html/404.html", "custom not found");
+        _ = dir.Write("html/secret/data.txt", "classified");
+        _ = dir.Write("conf/htpasswd", "alice:{PLAIN}wonderland\n");
     }
 
     [TestMethod]
     public async Task ServesStaticFilesWithConditionalAndRangeRequests()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 include mime.types;
@@ -65,33 +64,33 @@ public sealed class IntegrationTests(TestContext testContext)
             """, d =>
         {
             SiteFiles(d);
-            d.Write("conf/mime.types", "types { text/html html; text/css css; }");
+            _ = d.Write("conf/mime.types", "types { text/html html; text/css css; }");
         });
-        using var client = RunningServer.Client(port);
+        using HttpClient client = RunningServer.Client(port);
 
-        var home = await client.GetAsync("/", Token);
+        HttpResponseMessage home = await client.GetAsync("/", Token);
         Assert.AreEqual(HttpStatusCode.OK, home.StatusCode);
         Assert.AreEqual("<h1>home</h1>", await home.Content.ReadAsStringAsync(Token));
         Assert.AreEqual("text/html", home.Content.Headers.ContentType!.MediaType);
         Assert.StartsWith("NginxSharp", home.Headers.Server.ToString(), StringComparison.Ordinal);
 
-        var etag = home.Headers.ETag!;
+        EntityTagHeaderValue etag = home.Headers.ETag!;
         using var conditional = new HttpRequestMessage(HttpMethod.Get, "/index.html");
         conditional.Headers.IfNoneMatch.Add(etag);
         Assert.AreEqual(HttpStatusCode.NotModified, (await client.SendAsync(conditional, Token)).StatusCode);
 
         using var range = new HttpRequestMessage(HttpMethod.Get, "/style.css");
         range.Headers.Range = new RangeHeaderValue(10, 19);
-        var partial = await client.SendAsync(range, Token);
+        HttpResponseMessage partial = await client.SendAsync(range, Token);
         Assert.AreEqual(HttpStatusCode.PartialContent, partial.StatusCode);
         Assert.AreEqual("bytes 10-19/4096", partial.Content.Headers.ContentRange!.ToString());
         Assert.AreEqual(10, (await partial.Content.ReadAsByteArrayAsync(Token)).Length);
 
-        var dir = await client.GetAsync("/app", Token);
+        HttpResponseMessage dir = await client.GetAsync("/app", Token);
         Assert.AreEqual(HttpStatusCode.MovedPermanently, dir.StatusCode);
         Assert.AreEqual($"http://127.0.0.1:{port}/app/", dir.Headers.Location!.ToString());
 
-        var missing = await client.GetAsync("/missing.txt", Token);
+        HttpResponseMessage missing = await client.GetAsync("/missing.txt", Token);
         Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.Contains("<center><h1>404 Not Found</h1></center>", await missing.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);
     }
@@ -99,8 +98,8 @@ public sealed class IntegrationTests(TestContext testContext)
     [TestMethod]
     public async Task RewriteReturnTryFilesAndErrorPages()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 access_log off;
@@ -123,23 +122,23 @@ public sealed class IntegrationTests(TestContext testContext)
                 map $http_x_tier $mapped { default "standard"; gold "premium"; ~^plat "platinum"; }
             }
             """, SiteFiles);
-        using var client = RunningServer.Client(port);
+        using HttpClient client = RunningServer.Client(port);
 
         Assert.AreEqual("<h1>spa</h1>", await client.GetStringAsync("/app/some/deep/route", Token));
 
-        var legacy = await client.GetAsync("/legacy/a?b=1", Token);
+        HttpResponseMessage legacy = await client.GetAsync("/legacy/a?b=1", Token);
         Assert.AreEqual(HttpStatusCode.MovedPermanently, legacy.StatusCode);
         Assert.AreEqual($"http://127.0.0.1:{port}/modern/a?b=1", legacy.Headers.Location!.ToString());
 
         Assert.AreEqual("modern:/modern/x:from=r&q=2", await client.GetStringAsync("/r/x?q=2", Token));
         Assert.AreEqual("user=bob id=42", await client.GetStringAsync("/u/bob/42", Token));
 
-        var notFound = await client.GetAsync("/nothing", Token);
+        HttpResponseMessage notFound = await client.GetAsync("/nothing", Token);
         Assert.AreEqual(HttpStatusCode.NotFound, notFound.StatusCode);
         Assert.AreEqual("custom not found", await notFound.Content.ReadAsStringAsync(Token));
 
         Assert.AreEqual(HttpStatusCode.Gone, (await client.GetAsync("/gone", Token)).StatusCode);
-        var teapot = await client.GetAsync("/teapot", Token);
+        HttpResponseMessage teapot = await client.GetAsync("/teapot", Token);
         Assert.AreEqual(HttpStatusCode.OK, teapot.StatusCode);
         Assert.AreEqual("custom not found", await teapot.Content.ReadAsStringAsync(Token));
 
@@ -159,8 +158,8 @@ public sealed class IntegrationTests(TestContext testContext)
     [TestMethod]
     public async Task HeadersGzipAccessControlAndBodyLimits()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 include mime.types;
@@ -185,13 +184,13 @@ public sealed class IntegrationTests(TestContext testContext)
             """, d =>
         {
             SiteFiles(d);
-            d.Write("conf/mime.types", "types { text/html html; text/css css; text/plain txt; }");
+            _ = d.Write("conf/mime.types", "types { text/html html; text/css css; text/plain txt; }");
         });
-        using var client = RunningServer.Client(port);
+        using HttpClient client = RunningServer.Client(port);
 
         using var gzRequest = new HttpRequestMessage(HttpMethod.Get, "/style.css");
         gzRequest.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
-        var gz = await client.SendAsync(gzRequest, Token);
+        HttpResponseMessage gz = await client.SendAsync(gzRequest, Token);
         Assert.AreEqual("gzip", Assert.ContainsSingle(gz.Content.Headers.ContentEncoding));
         Assert.Contains("Accept-Encoding", gz.Headers.Vary);
         Assert.AreEqual("DENY", gz.Headers.GetValues("X-Frame-Options").Single());
@@ -202,15 +201,15 @@ public sealed class IntegrationTests(TestContext testContext)
             Assert.AreEqual(new string('a', 4096), await reader.ReadToEndAsync(Token));
         }
 
-        var plain = await client.GetAsync("/style.css", Token);
+        HttpResponseMessage plain = await client.GetAsync("/style.css", Token);
         Assert.IsEmpty(plain.Content.Headers.ContentEncoding);
         Assert.AreEqual(4096, plain.Content.Headers.ContentLength);
 
-        var api = await client.GetAsync("/api/x", Token);
+        HttpResponseMessage api = await client.GetAsync("/api/x", Token);
         Assert.IsTrue(api.Headers.Contains("X-Api"));
         Assert.IsFalse(api.Headers.Contains("X-Frame-Options"));
 
-        var unauthorized = await client.GetAsync("/secret/data.txt", Token);
+        HttpResponseMessage unauthorized = await client.GetAsync("/secret/data.txt", Token);
         Assert.AreEqual(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
         Assert.AreEqual("Basic realm=\"Restricted\"", unauthorized.Headers.WwwAuthenticate.ToString());
         using var authed = new HttpRequestMessage(HttpMethod.Get, "/secret/data.txt");
@@ -221,7 +220,7 @@ public sealed class IntegrationTests(TestContext testContext)
         Assert.AreEqual(HttpStatusCode.Forbidden, (await client.GetAsync("/lan/x", Token)).StatusCode);
         Assert.AreEqual("local ok", await client.GetStringAsync("/local/x", Token));
 
-        var tooLarge = await client.PostAsync("/upload", new StringContent(new string('x', 100)), Token);
+        HttpResponseMessage tooLarge = await client.PostAsync("/upload", new StringContent(new string('x', 100)), Token);
         Assert.AreEqual(HttpStatusCode.RequestEntityTooLarge, tooLarge.StatusCode);
         Assert.AreEqual("uploaded", await (await client.PostAsync("/upload", new StringContent("tiny"), Token)).Content.ReadAsStringAsync(Token));
     }
@@ -229,10 +228,10 @@ public sealed class IntegrationTests(TestContext testContext)
     [TestMethod]
     public async Task ProxiesToUpstreamsWithUriReplacementFailoverAndRedirectRewriting()
     {
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        var dead = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        int dead = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 access_log off;
@@ -260,37 +259,37 @@ public sealed class IntegrationTests(TestContext testContext)
                 }
             }
             """);
-        using var client = RunningServer.Client(front);
+        using HttpClient client = RunningServer.Client(front);
 
-        var first = await client.GetAsync("/api/items/7?sort=asc", Token);
+        HttpResponseMessage first = await client.GetAsync("/api/items/7?sort=asc", Token);
         Assert.AreEqual(HttpStatusCode.OK, first.StatusCode);
         Assert.AreEqual("uri=/v1/items/7?sort=asc host=backend xri=127.0.0.1 xff=127.0.0.1 conn=close", await first.Content.ReadAsStringAsync(Token));
 
-        var second = await client.GetAsync("/api/x", Token);
+        HttpResponseMessage second = await client.GetAsync("/api/x", Token);
         Assert.AreEqual("200", second.Headers.GetValues("X-Upstream-Status").Single());
 
         Assert.AreEqual("uri=/raw/a%20b?c=1 host=127.0.0.1 xri= xff= conn=close", await client.GetStringAsync("/raw/a%20b?c=1", Token));
 
-        var redirect = await client.GetAsync("/api/redirect", Token);
+        HttpResponseMessage redirect = await client.GetAsync("/api/redirect", Token);
         Assert.AreEqual(HttpStatusCode.Found, redirect.StatusCode);
         Assert.AreEqual("/api/target", redirect.Headers.Location!.ToString());
 
-        var body = await client.PostAsync("/api/echo-body", new StringContent("12345"), Token);
+        HttpResponseMessage body = await client.PostAsync("/api/echo-body", new StringContent("12345"), Token);
         Assert.AreEqual("len=5", await body.Content.ReadAsStringAsync(Token));
 
-        var down = await client.GetAsync("/down/x", Token);
+        HttpResponseMessage down = await client.GetAsync("/down/x", Token);
         Assert.AreEqual(HttpStatusCode.BadGateway, down.StatusCode);
     }
 
     [TestMethod]
     public async Task ProxiesWebSockets()
     {
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
-        await using var echo = builder.Build();
-        echo.UseWebSockets();
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
+        await using WebApplication echo = builder.Build();
+        _ = echo.UseWebSockets();
         echo.Run(async ctx =>
         {
             if (!ctx.WebSockets.IsWebSocketRequest)
@@ -299,11 +298,11 @@ public sealed class IntegrationTests(TestContext testContext)
                 return;
             }
 
-            using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-            var buffer = new byte[1024];
+            using WebSocket ws = await ctx.WebSockets.AcceptWebSocketAsync();
+            byte[] buffer = new byte[1024];
             while (true)
             {
-                var result = await ws.ReceiveAsync(buffer, CancellationToken.None);
+                WebSocketReceiveResult result = await ws.ReceiveAsync(buffer, CancellationToken.None);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
@@ -315,7 +314,7 @@ public sealed class IntegrationTests(TestContext testContext)
         });
         await echo.StartAsync(Token);
 
-        await using var server = await RunningServer.StartAsync($$"""
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 access_log off;
@@ -335,8 +334,8 @@ public sealed class IntegrationTests(TestContext testContext)
         using var ws = new ClientWebSocket();
         await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{front}/ws"), Token);
         await ws.SendAsync(Encoding.UTF8.GetBytes("ping"), WebSocketMessageType.Text, true, Token);
-        var buffer = new byte[64];
-        var received = await ws.ReceiveAsync(buffer, Token);
+        byte[] buffer = new byte[64];
+        WebSocketReceiveResult received = await ws.ReceiveAsync(buffer, Token);
         Assert.AreEqual("ping", Encoding.UTF8.GetString(buffer, 0, received.Count));
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, null, Token);
         await echo.StopAsync(Token);
@@ -345,38 +344,38 @@ public sealed class IntegrationTests(TestContext testContext)
     [TestMethod]
     public async Task ReloadAppliesNewConfigAndKeepsOldOneOnError()
     {
-        var port = TestConfig.FreePort();
-        var config = $$"""
+        int port = TestConfig.FreePort();
+        string config = $$"""
             events {}
             http { access_log off; server { listen 127.0.0.1:{{port}}; location / { return 200 "v1"; } } }
             """;
-        await using var server = await RunningServer.StartAsync(config);
-        using var client = RunningServer.Client(port);
+        await using RunningServer server = await RunningServer.StartAsync(config);
+        using HttpClient client = RunningServer.Client(port);
         Assert.AreEqual("v1", await client.GetStringAsync("/", Token));
 
-        server.Dir.Write("conf/nginx.conf", config.Replace("\"v1\"", "\"v2\"", StringComparison.Ordinal));
+        _ = server.Dir.Write("conf/nginx.conf", config.Replace("\"v1\"", "\"v2\"", StringComparison.Ordinal));
         Assert.IsNull(await server.Host.ReloadAsync());
         Assert.AreEqual("v2", await client.GetStringAsync("/", Token));
 
-        server.Dir.Write("conf/nginx.conf", "events {} http { bogus_directive; }");
-        var error = await server.Host.ReloadAsync();
+        _ = server.Dir.Write("conf/nginx.conf", "events {} http { bogus_directive; }");
+        string? error = await server.Host.ReloadAsync();
         Assert.IsNotNull(error);
         Assert.Contains("unknown directive \"bogus_directive\"", error, StringComparison.Ordinal);
         Assert.AreEqual("v2", await client.GetStringAsync("/", Token));
 
-        var newPort = TestConfig.FreePort();
-        server.Dir.Write("conf/nginx.conf", config.Replace(port.ToString(System.Globalization.CultureInfo.InvariantCulture), newPort.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal));
+        int newPort = TestConfig.FreePort();
+        _ = server.Dir.Write("conf/nginx.conf", config.Replace(port.ToString(System.Globalization.CultureInfo.InvariantCulture), newPort.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal));
         Assert.IsNull(await server.Host.ReloadAsync());
-        using var newClient = RunningServer.Client(newPort);
+        using HttpClient newClient = RunningServer.Client(newPort);
         Assert.AreEqual("v1", await newClient.GetStringAsync("/", Token));
     }
 
     [TestMethod]
     public async Task WritesAccessLogInConfiguredFormat()
     {
-        var port = TestConfig.FreePort();
+        int port = TestConfig.FreePort();
         string logPath;
-        await using (var server = await RunningServer.StartAsync($$"""
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 log_format compact '$request_method $uri $status "$http_user_agent" $arg_q';
@@ -386,15 +385,13 @@ public sealed class IntegrationTests(TestContext testContext)
                     location / { return 204; }
                 }
             }
-            """))
-        {
-            using var client = RunningServer.Client(port);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("tester/1.0");
-            Assert.AreEqual(HttpStatusCode.NoContent, (await client.GetAsync("/hello?q=42", Token)).StatusCode);
-            logPath = Path.Combine(server.Prefix, "logs", "compact.log");
-            await server.Host.StopAsync(graceful: true);
-            await server.Host.Current.AccessLogs.DisposeAsync();
-            Assert.AreEqual("GET /hello 204 \"tester/1.0\" 42", (await File.ReadAllLinesAsync(logPath, Token)).Single());
-        }
+            """);
+        using HttpClient client = RunningServer.Client(port);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("tester/1.0");
+        Assert.AreEqual(HttpStatusCode.NoContent, (await client.GetAsync("/hello?q=42", Token)).StatusCode);
+        logPath = Path.Combine(server.Prefix, "logs", "compact.log");
+        await server.Host.StopAsync(graceful: true);
+        await server.Host.Current.AccessLogs.DisposeAsync();
+        Assert.AreEqual("GET /hello 204 \"tester/1.0\" 42", (await File.ReadAllLinesAsync(logPath, Token)).Single());
     }
 }

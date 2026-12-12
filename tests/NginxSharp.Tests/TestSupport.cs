@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using NginxSharp.Server.Compilation;
 using NginxSharp.Server.Hosting;
 using NginxSharp.Server.Model;
 
@@ -12,15 +11,15 @@ internal sealed class TempDir : IDisposable
     public TempDir()
     {
         Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nginxsharp-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path);
+        _ = Directory.CreateDirectory(Path);
     }
 
     public string Path { get; }
 
     public string Write(string relative, string content)
     {
-        var full = System.IO.Path.Combine(Path, relative);
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
+        string full = System.IO.Path.Combine(Path, relative);
+        _ = Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content);
         return full;
     }
@@ -45,7 +44,7 @@ internal static class TestConfig
     /// <summary>Compiles configuration text (written to <c>conf/nginx.conf</c> under a temp prefix) without opening logs.</summary>
     public static RuntimeConfig Compile(string text, TempDir dir)
     {
-        dir.Write("conf/nginx.conf", text);
+        _ = dir.Write("conf/nginx.conf", text);
         return ConfigBootstrap.Load(new StartupOptions(dir.Path, "conf/nginx.conf"), openLogs: false);
     }
 
@@ -60,11 +59,9 @@ internal static class TestConfig
 /// <summary>Runs a real NginxSharp instance (Kestrel) for integration tests.</summary>
 internal sealed class RunningServer : IAsyncDisposable
 {
-    private readonly TempDir _dir;
-
     private RunningServer(TempDir dir, NginxHost host, StartupOptions options)
     {
-        _dir = dir;
+        Dir = dir;
         Host = host;
         Options = options;
     }
@@ -73,39 +70,42 @@ internal sealed class RunningServer : IAsyncDisposable
 
     public StartupOptions Options { get; }
 
-    public string Prefix => _dir.Path;
+    public string Prefix => Dir.Path;
 
-    public TempDir Dir => _dir;
+    public TempDir Dir { get; }
 
     public static async Task<RunningServer> StartAsync(string config, Action<TempDir>? files = null)
     {
         var dir = new TempDir();
         files?.Invoke(dir);
-        dir.Write("conf/nginx.conf", config);
+        _ = dir.Write("conf/nginx.conf", config);
         var options = new StartupOptions(dir.Path, "conf/nginx.conf");
-        var runtime = ConfigBootstrap.Load(options, openLogs: true);
+        RuntimeConfig runtime = ConfigBootstrap.Load(options, openLogs: true);
         runtime.ErrorLog = NginxHost.CreateErrorLog(runtime);
         var host = new NginxHost(() => ConfigBootstrap.Load(options, openLogs: true));
         await host.StartAsync(runtime);
         return new RunningServer(dir, host, options);
     }
 
-    public static HttpClient Client(int port) => new(new SocketsHttpHandler
+    public static HttpClient Client(int port)
     {
-        AllowAutoRedirect = false,
-        AutomaticDecompression = DecompressionMethods.None,
-        UseCookies = false,
-        UseProxy = false,
-    })
-    {
-        BaseAddress = new Uri($"http://127.0.0.1:{port}"),
-        Timeout = TimeSpan.FromSeconds(30),
-    };
+        return new(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.None,
+            UseCookies = false,
+            UseProxy = false,
+        })
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}"),
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+    }
 
     public async ValueTask DisposeAsync()
     {
         await Host.StopAsync(graceful: false);
         await Host.DisposeAsync();
-        _dir.Dispose();
+        Dir.Dispose();
     }
 }

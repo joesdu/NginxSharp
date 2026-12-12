@@ -29,7 +29,7 @@ public sealed partial class ConfigCompiler
     private readonly ServerPaths _paths;
     private readonly VariableRegistry _variables = new();
     private readonly List<ConfigDiagnostic> _diagnostics;
-    private readonly Dictionary<string, LogFormat> _logFormats = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LogFormat> _logFormats = [with(StringComparer.Ordinal)];
     private readonly Dictionary<Directive, MimeTypes> _mimeCache = [];
     private readonly bool _caseInsensitive = OperatingSystem.IsWindows();
     private AccessLogManager _accessLogs = null!;
@@ -43,13 +43,12 @@ public sealed partial class ConfigCompiler
         _diagnostics = [.. doc.Diagnostics];
     }
 
-    public static RuntimeConfig Compile(ConfigDocument doc, CompileOptions? options = null) =>
-        new ConfigCompiler(doc, options ?? new CompileOptions()).Compile();
+    public static RuntimeConfig Compile(ConfigDocument doc, CompileOptions? options = null) => new ConfigCompiler(doc, options ?? new CompileOptions()).Compile();
 
     private RuntimeConfig Compile()
     {
-        var root = _doc.Root;
-        foreach (var name in (string[])["http", "events", "mail"])
+        ConfigBlock root = _doc.Root;
+        foreach (string name in (string[])["http", "events", "mail"])
         {
             if (root.All(name).Skip(1).FirstOrDefault() is { } dup)
             {
@@ -58,13 +57,13 @@ public sealed partial class ConfigCompiler
         }
 
         var mainScope = new Scope(root, null);
-        var pid = _paths.Resolve(mainScope.String("pid") ?? "logs/nginx.pid");
-        var errorLogs = ParseErrorLogs(root);
-        var shutdown = root.Last("worker_shutdown_timeout") is { } wst ? NginxValues.ParseTime(wst) : TimeSpan.FromSeconds(30);
+        string pid = _paths.Resolve(mainScope.String("pid") ?? "logs/nginx.pid");
+        List<ErrorLogTarget> errorLogs = ParseErrorLogs(root);
+        TimeSpan shutdown = root.Last("worker_shutdown_timeout") is { } wst ? NginxValues.ParseTime(wst) : TimeSpan.FromSeconds(30);
 
         _accessLogs = new AccessLogManager(_options.OpenLogs);
-        HttpConfig? http = null;
         IReadOnlyList<Mail.MailSettings> mail;
+        HttpConfig? http;
         try
         {
             http = root.First("http") is { } httpDirective ? CompileHttp(httpDirective.Block!) : null;
@@ -100,10 +99,10 @@ public sealed partial class ConfigCompiler
         }
 
         List<ErrorLogTarget> list = [];
-        foreach (var d in root.All("error_log"))
+        foreach (Directive d in root.All("error_log"))
         {
-            var path = d.Args[0];
-            var level = d.Args.Count > 1 ? ParseLevel(d, d.Args[1]) : DiagnosticLevel.Error;
+            string path = d.Args[0];
+            DiagnosticLevel level = d.Args.Count > 1 ? ParseLevel(d, d.Args[1]) : DiagnosticLevel.Error;
             list.Add(new ErrorLogTarget(path is "stderr" || path.Contains(':', StringComparison.Ordinal) && path.StartsWith("syslog", StringComparison.Ordinal) ? path : _paths.Resolve(path), level));
         }
 
@@ -135,21 +134,21 @@ public sealed partial class ConfigCompiler
 
         // Register the actual instances before resolving sources, including forward references.
         List<Action> compileLookups = [];
-        foreach (var map in block.All("map"))
+        foreach (Directive map in block.All("map"))
         {
             var def = new MapDefinition(MapDefinition.VariableName(map, map.Args[1]));
             _variables.AddMap(def);
             compileLookups.Add(() => def.Compile(map, _variables));
         }
 
-        foreach (var geo in block.All("geo"))
+        foreach (Directive geo in block.All("geo"))
         {
             var def = new GeoDefinition();
             _variables.AddGeo(MapDefinition.VariableName(geo, geo.Args[^1]), def);
             compileLookups.Add(() => def.Compile(geo, _variables));
         }
 
-        foreach (var compile in compileLookups)
+        foreach (Action compile in compileLookups)
         {
             compile();
         }
@@ -157,10 +156,10 @@ public sealed partial class ConfigCompiler
         CompileRateZones(block);
         CompileProxyCaches(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
-        foreach (var lf in block.All("log_format"))
+        foreach (Directive lf in block.All("log_format"))
         {
             var args = lf.Args.Skip(1).ToList();
-            var escape = LogEscape.Default;
+            LogEscape escape = LogEscape.Default;
             if (args.Count > 0 && args[0].StartsWith("escape=", StringComparison.Ordinal))
             {
                 escape = args[0][7..] switch
@@ -187,7 +186,7 @@ public sealed partial class ConfigCompiler
         }
 
         var upstreams = new Dictionary<string, UpstreamGroup>(StringComparer.OrdinalIgnoreCase);
-        foreach (var u in block.All("upstream"))
+        foreach (Directive u in block.All("upstream"))
         {
             if (upstreams.ContainsKey(u.Args[0]))
             {
@@ -200,7 +199,7 @@ public sealed partial class ConfigCompiler
         _upstreams = new UpstreamResolver(upstreams);
 
         List<ServerConfig> servers = [];
-        foreach (var s in block.All("server"))
+        foreach (Directive s in block.All("server"))
         {
             servers.Add(CompileServer(s, scope, servers.Count));
         }
@@ -220,12 +219,12 @@ public sealed partial class ConfigCompiler
 
     private UpstreamGroup CompileUpstream(Directive u)
     {
-        var block = u.Block!;
-        var balancer = BalancerKind.RoundRobin;
+        ConfigBlock block = u.Block!;
+        BalancerKind balancer = BalancerKind.RoundRobin;
         ComplexValue? hashKey = null;
-        var consistent = false;
-        var randomTwo = false;
-        foreach (var d in block.Directives)
+        bool consistent = false;
+        bool randomTwo = false;
+        foreach (Directive d in block.Directives)
         {
             switch (d.Name)
             {
@@ -248,26 +247,26 @@ public sealed partial class ConfigCompiler
         }
 
         List<UpstreamPeer> peers = [];
-        foreach (var d in block.All("server"))
+        foreach (Directive d in block.All("server"))
         {
-            var (host, port) = ParseHostPort(d, d.Args[0], 80);
+            (string? host, int port) = ParseHostPort(d, d.Args[0], 80);
             int weight = 1, maxFails = 1;
             var failTimeout = TimeSpan.FromSeconds(10);
             bool backup = false, down = false;
-            foreach (var arg in d.Args.Skip(1))
+            foreach (string? arg in d.Args.Skip(1))
             {
-                var eq = arg.IndexOf('=', StringComparison.Ordinal);
-                var key = eq < 0 ? arg : arg[..eq];
-                var value = eq < 0 ? "" : arg[(eq + 1)..];
+                int eq = arg.IndexOf('=', StringComparison.Ordinal);
+                string key = eq < 0 ? arg : arg[..eq];
+                string value = eq < 0 ? "" : arg[(eq + 1)..];
                 switch (key)
                 {
-                    case "weight" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var w) && w > 0:
+                    case "weight" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int w) && w > 0:
                         weight = w;
                         break;
-                    case "max_fails" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var mf):
+                    case "max_fails" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int mf):
                         maxFails = mf;
                         break;
-                    case "fail_timeout" when NginxValues.TryParseTime(value, out var ft):
+                    case "fail_timeout" when NginxValues.TryParseTime(value, out TimeSpan ft):
                         failTimeout = ft;
                         break;
                     case "backup":
@@ -310,11 +309,11 @@ public sealed partial class ConfigCompiler
             throw new ConfigException($"unix domain sockets are not supported in \"{value}\"", d);
         }
 
-        var bracket = value.LastIndexOf(']');
-        var colon = value.LastIndexOf(':');
+        int bracket = value.LastIndexOf(']');
+        int colon = value.LastIndexOf(':');
         if (colon > bracket && value.IndexOf(':', StringComparison.Ordinal) == colon || (bracket > 0 && colon > bracket))
         {
-            if (!int.TryParse(value[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is <= 0 or > 65535)
+            if (!int.TryParse(value[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is <= 0 or > 65535)
             {
                 throw new ConfigException($"invalid port in \"{value}\"", d);
             }
@@ -327,15 +326,15 @@ public sealed partial class ConfigCompiler
 
     private ServerConfig CompileServer(Directive s, Scope httpScope, int index)
     {
-        var block = s.Block!;
-        var scope = httpScope.Child(block);
+        ConfigBlock block = s.Block!;
+        Scope scope = httpScope.Child(block);
         var listens = block.All("listen").Select(ParseListen).ToList();
         if (listens.Count == 0)
         {
             listens.Add(new ListenOptions(null, 80, null, false, false, false));
         }
 
-        var names = block.All("server_name").SelectMany(d => d.Args).Select(n => n.StartsWith('~') ? n : n.ToLowerInvariant()).ToArray();
+        string[] names = block.All("server_name").SelectMany(d => d.Args).Select(n => n.StartsWith('~') ? n : n.ToLowerInvariant()).ToArray();
         if (names.Length == 0)
         {
             names = [""];
@@ -358,9 +357,9 @@ public sealed partial class ConfigCompiler
 
         server.Rewrite = RewriteProgram.Compile(block, _variables, null);
         List<LocationConfig> top = [];
-        foreach (var d in block.All("location"))
+        foreach (Directive d in block.All("location"))
         {
-            var loc = CompileLocation(d, scope, null, server);
+            LocationConfig loc = CompileLocation(d, scope, null, server);
             if (loc.Kind == LocationKind.Named)
             {
                 if (!server.Named.TryAdd(loc.Pattern, loc))
@@ -382,11 +381,11 @@ public sealed partial class ConfigCompiler
 
     private void CheckDuplicates(List<LocationConfig> locations, Directive origin)
     {
-        var comparer = _caseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        StringComparer comparer = _caseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var seen = new HashSet<string>(comparer);
-        foreach (var l in locations.Where(l => l.Kind is LocationKind.Exact or LocationKind.Prefix or LocationKind.PrefixNoRegex))
+        foreach (LocationConfig? l in locations.Where(l => l.Kind is LocationKind.Exact or LocationKind.Prefix or LocationKind.PrefixNoRegex))
         {
-            var key = (l.Kind == LocationKind.Exact ? "=" : "") + l.Pattern;
+            string key = (l.Kind == LocationKind.Exact ? "=" : "") + l.Pattern;
             if (!seen.Add(key))
             {
                 throw new ConfigException($"duplicate location \"{l.Pattern}\"", origin);
@@ -396,25 +395,25 @@ public sealed partial class ConfigCompiler
 
     private ListenOptions ParseListen(Directive d)
     {
-        var value = d.Args[0];
+        string value = d.Args[0];
         IPAddress? address = null;
         string? unix = null;
-        var port = 80;
+        int port = 80;
         if (value.StartsWith("unix:", StringComparison.Ordinal))
         {
             unix = value[5..];
         }
-        else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var p))
+        else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int p))
         {
             port = p;
         }
         else
         {
-            var (host, hp) = ParseHostPort(d, value, 80);
+            (string? host, int hp) = ParseHostPort(d, value, 80);
             port = hp;
             if (host != "*")
             {
-                address = IPAddress.TryParse(host, out var ip) ? ip : ResolveListenHost(d, host);
+                address = IPAddress.TryParse(host, out IPAddress? ip) ? ip : ResolveListenHost(d, host);
             }
         }
 
@@ -424,9 +423,9 @@ public sealed partial class ConfigCompiler
         }
 
         bool ssl = false, http2 = false, http3 = false, def = false, proxyProtocol = false;
-        foreach (var arg in d.Args.Skip(1))
+        foreach (string? arg in d.Args.Skip(1))
         {
-            var key = arg.Split('=')[0];
+            string key = arg.Split('=')[0];
             switch (key)
             {
                 case "ssl":
@@ -474,7 +473,7 @@ public sealed partial class ConfigCompiler
     {
         try
         {
-            var addresses = Dns.GetHostAddresses(host);
+            IPAddress[] addresses = Dns.GetHostAddresses(host);
             return addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.First();
         }
         catch (Exception ex) when (ex is SocketException or InvalidOperationException)
@@ -486,11 +485,11 @@ public sealed partial class ConfigCompiler
     private List<ListenGroup> BuildListenGroups(List<ServerConfig> servers)
     {
         var byKey = new Dictionary<string, (ListenOptions Listen, List<ServerConfig> Servers, ServerConfig? Default)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var server in servers)
+        foreach (ServerConfig server in servers)
         {
-            foreach (var listen in server.Listens)
+            foreach (ListenOptions listen in server.Listens)
             {
-                if (!byKey.TryGetValue(listen.Key, out var entry))
+                if (!byKey.TryGetValue(listen.Key, out (ListenOptions Listen, List<ServerConfig> Servers, ServerConfig? Default) entry))
                 {
                     entry = (listen, [], null);
                 }
@@ -528,8 +527,8 @@ public sealed partial class ConfigCompiler
 
     private TlsSettings LoadTls(Scope scope, Directive server)
     {
-        var certs = scope.GetAll("ssl_certificate");
-        var keys = scope.GetAll("ssl_certificate_key");
+        IReadOnlyList<Directive> certs = scope.GetAll("ssl_certificate");
+        IReadOnlyList<Directive> keys = scope.GetAll("ssl_certificate_key");
         if (certs.Count == 0)
         {
             throw new ConfigException($"no \"ssl_certificate\" is defined for the \"listen ... ssl\" directive", server);
@@ -540,9 +539,9 @@ public sealed partial class ConfigCompiler
             throw new ConfigException($"no \"ssl_certificate_key\" is defined for certificate \"{certs[^1].Args[0]}\"", certs[^1]);
         }
 
-        var passwords = scope.Get("ssl_password_file") is { } pf ? File.ReadAllLines(_paths.ResolveConf(pf.Args[0])) : [];
+        string[] passwords = scope.Get("ssl_password_file") is { } pf ? File.ReadAllLines(_paths.ResolveConf(pf.Args[0])) : [];
         List<X509Certificate2> loaded = [];
-        for (var i = 0; i < certs.Count; i++)
+        for (int i = 0; i < certs.Count; i++)
         {
             if (certs[i].Args[0].Contains('$', StringComparison.Ordinal))
             {
@@ -552,9 +551,9 @@ public sealed partial class ConfigCompiler
             loaded.Add(LoadCertificate(certs[i], _paths.ResolveConf(certs[i].Args[0]), _paths.ResolveConf(keys[i].Args[0]), passwords));
         }
 
-        var protocols = SslProtocols.None;
-        var protocolArgs = scope.Get("ssl_protocols")?.Args ?? ["TLSv1.2", "TLSv1.3"];
-        foreach (var p in protocolArgs)
+        SslProtocols protocols = SslProtocols.None;
+        IReadOnlyList<string> protocolArgs = scope.Get("ssl_protocols")?.Args ?? ["TLSv1.2", "TLSv1.3"];
+        foreach (string p in protocolArgs)
         {
 #pragma warning disable SYSLIB0039, CA5397
             protocols |= p switch
@@ -579,7 +578,7 @@ public sealed partial class ConfigCompiler
             X509Certificate2? cert = null;
             if (passwords.Length > 0)
             {
-                foreach (var pw in passwords)
+                foreach (string pw in passwords)
                 {
                     try
                     {
@@ -595,7 +594,7 @@ public sealed partial class ConfigCompiler
             cert ??= X509Certificate2.CreateFromPemFile(certPath, keyPath);
             if (OperatingSystem.IsWindows())
             {
-                using var ephemeral = cert;
+                using X509Certificate2 ephemeral = cert;
                 return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pkcs12), null);
             }
 

@@ -35,18 +35,18 @@ public sealed class ConfigLoader
         string? globalDirectives = null,
         IEnumerable<IConfigFormat>? formats = null)
     {
-        var fullMain = Path.GetFullPath(mainFile, prefix);
-        var confPrefix = Path.GetDirectoryName(fullMain) ?? prefix;
-        var formatList = formats?.ToArray() ?? [];
+        string fullMain = Path.GetFullPath(mainFile, prefix);
+        string confPrefix = Path.GetDirectoryName(fullMain) ?? prefix;
+        IConfigFormat[] formatList = formats?.ToArray() ?? [];
         var state = new LoadState(confPrefix, formatList);
 
-        var root = state.ParseFile(fullMain, null, 0);
+        ConfigBlock root = state.ParseFile(fullMain, null, 0);
         if (!string.IsNullOrWhiteSpace(globalDirectives))
         {
-            var extra = new Parser(new Lexer(globalDirectives, "command line"), null).ParseDocument();
-            foreach (var d in extra.Directives)
+            ConfigBlock extra = new Parser(new Lexer(globalDirectives, "command line"), null).ParseDocument();
+            foreach (Directive d in extra.Directives)
             {
-                if (root.Directives.Any(x => x.Name == d.Name) && DirectiveRegistry.TryGet(d.Name, DirectiveContext.Main, out var spec) && !spec.Repeatable)
+                if (root.Directives.Any(x => x.Name == d.Name) && DirectiveRegistry.TryGet(d.Name, DirectiveContext.Main, out DirectiveSpec? spec) && !spec.Repeatable)
                 {
                     throw ConfigException.Duplicate(d);
                 }
@@ -61,8 +61,7 @@ public sealed class ConfigLoader
     }
 
     /// <summary>Parses configuration text without touching the file system (includes are rejected).</summary>
-    public static ConfigBlock ParseText(string text, string fileName = "inline.conf") =>
-        new Parser(new Lexer(text, fileName), null).ParseDocument();
+    public static ConfigBlock ParseText(string text, string fileName = "inline.conf") => new Parser(new Lexer(text, fileName), null).ParseDocument();
 
     private sealed class LoadState(string confPrefix, IReadOnlyList<IConfigFormat> formats)
     {
@@ -79,8 +78,8 @@ public sealed class ConfigLoader
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                var reason = ex is FileNotFoundException or DirectoryNotFoundException ? "2: No such file or directory" : ex.Message;
-                var msg = $"open() \"{path}\" failed ({reason})";
+                string reason = ex is FileNotFoundException or DirectoryNotFoundException ? "2: No such file or directory" : ex.Message;
+                string msg = $"open() \"{path}\" failed ({reason})";
                 throw origin is null ? new ConfigException(msg) : new ConfigException(msg, origin);
             }
 
@@ -98,7 +97,7 @@ public sealed class ConfigLoader
             }
             finally
             {
-                _stack.Remove(path);
+                _ = _stack.Remove(path);
             }
         }
 
@@ -106,10 +105,10 @@ public sealed class ConfigLoader
         {
             // Copy only the branches that actually contain an include.
             List<Directive>? expanded = null;
-            var source = block.Directives;
-            for (var i = 0; i < source.Count; i++)
+            IReadOnlyList<Directive> source = block.Directives;
+            for (int i = 0; i < source.Count; i++)
             {
-                var directive = source[i];
+                Directive directive = source[i];
                 if (directive.Name == "include" && !directive.IsBlock)
                 {
                     expanded ??= [.. source.Take(i)];
@@ -119,7 +118,7 @@ public sealed class ConfigLoader
 
                 if (directive.Block is { } child)
                 {
-                    var updated = ExpandIncludes(child, depth);
+                    ConfigBlock updated = ExpandIncludes(child, depth);
                     if (!ReferenceEquals(updated, child))
                     {
                         expanded ??= [.. source.Take(i)];
@@ -141,7 +140,7 @@ public sealed class ConfigLoader
             }
 
             List<Directive> result = [];
-            foreach (var file in ExpandGlob(Path.GetFullPath(directive.Args[0], confPrefix)))
+            foreach (string file in ExpandGlob(Path.GetFullPath(directive.Args[0], confPrefix)))
             {
                 result.AddRange(ParseFile(file, directive, depth + 1).Directives);
             }
@@ -156,19 +155,19 @@ public sealed class ConfigLoader
                 return [pattern];
             }
 
-            var root = Path.GetPathRoot(pattern) ?? "";
-            var parts = pattern[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            string root = Path.GetPathRoot(pattern) ?? "";
+            string[] parts = pattern[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
             IEnumerable<string> current = [root];
-            for (var i = 0; i < parts.Length; i++)
+            for (int i = 0; i < parts.Length; i++)
             {
-                var part = parts[i];
-                var last = i == parts.Length - 1;
+                string part = parts[i];
+                bool last = i == parts.Length - 1;
                 current = [.. current.SelectMany(dir =>
                 {
                     if (part.IndexOfAny(['*', '?']) < 0)
                     {
-                        var next = Path.Combine(dir, part);
-                        return last ? (File.Exists(next) ? [next] : []) : (Directory.Exists(next) ? [next] : (IEnumerable<string>)[]);
+                        string next = Path.Combine(dir, part);
+                        return last ? (File.Exists(next) ? [next] : []) : (Directory.Exists(next) ? [next] : []);
                     }
 
                     return !Directory.Exists(dir) ? [] : (IEnumerable<string>)(last ? Directory.GetFiles(dir, part) : Directory.GetDirectories(dir, part)); }).Order(StringComparer.Ordinal)];

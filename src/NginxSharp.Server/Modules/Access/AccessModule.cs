@@ -20,9 +20,9 @@ public static class AccessModule
     /// <returns>0 when access is granted, otherwise the status code (403 or 401).</returns>
     public static int Check(RequestContext ctx)
     {
-        var loc = ctx.Location;
-        var rules = loc.AccessRules;
-        var auth = loc.AuthBasic;
+        LocationConfig loc = ctx.Location;
+        AccessRule[] rules = loc.AccessRules;
+        AuthBasicSettings? auth = loc.AuthBasic;
         if (loc.LimitExcept is { } limit && !IsAllowedMethod(limit, ctx.Method))
         {
             rules = limit.Rules.Length > 0 ? limit.Rules : rules;
@@ -34,7 +34,7 @@ public static class AccessModule
             return 0;
         }
 
-        var access = CheckRules(ctx, rules);
+        Verdict access = CheckRules(ctx, rules);
         if (!loc.SatisfyAny && access == Verdict.Forbidden)
         {
             return StatusCodes.Status403Forbidden;
@@ -45,7 +45,7 @@ public static class AccessModule
             return 0;
         }
 
-        var basic = CheckBasic(ctx, auth);
+        Verdict basic = CheckBasic(ctx, auth);
         return (loc.SatisfyAny, access, basic) switch
         {
             (_, _, Verdict.Unauthorized) => Unauthorized(ctx, auth!),
@@ -55,15 +55,14 @@ public static class AccessModule
         };
     }
 
-    private static bool IsAllowedMethod(LimitExceptRule rule, string method) =>
-        rule.Methods.Contains(method) || (method == "HEAD" && rule.Methods.Contains("GET"));
+    private static bool IsAllowedMethod(LimitExceptRule rule, string method) => rule.Methods.Contains(method) || (method == "HEAD" && rule.Methods.Contains("GET"));
 
     private static Verdict CheckRules(RequestContext ctx, AccessRule[] rules)
     {
-        var unix = ctx.Http.Connection.RemoteIpAddress is null;
-        foreach (var rule in rules)
+        bool unix = ctx.Http.Connection.RemoteIpAddress is null;
+        foreach (AccessRule rule in rules)
         {
-            var matches = rule.Unix ? unix : rule.Network is null || (!unix && rule.Network.Value.Contains(ctx.RemoteAddress));
+            bool matches = rule.Unix ? unix : rule.Network is null || (!unix && rule.Network.Value.Contains(ctx.RemoteAddress));
             if (!matches)
             {
                 continue;
@@ -88,13 +87,13 @@ public static class AccessModule
             return Verdict.Declined;
         }
 
-        var realm = auth.Realm.Evaluate(ctx);
+        string realm = auth.Realm.Evaluate(ctx);
         if (realm == "off")
         {
             return Verdict.Declined;
         }
 
-        var header = ctx.Request.Headers.Authorization.ToString();
+        string header = ctx.Request.Headers.Authorization.ToString();
         if (!header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
         {
             return Verdict.Unauthorized;
@@ -110,15 +109,15 @@ public static class AccessModule
             return Verdict.Unauthorized;
         }
 
-        var colon = decoded.IndexOf(':', StringComparison.Ordinal);
+        int colon = decoded.IndexOf(':', StringComparison.Ordinal);
         if (colon < 0)
         {
             return Verdict.Unauthorized;
         }
 
-        var user = decoded[..colon];
-        var password = decoded[(colon + 1)..];
-        var result = Htpasswd.Verify(auth.UserFile, user, password);
+        string user = decoded[..colon];
+        string password = decoded[(colon + 1)..];
+        HtpasswdResult result = Htpasswd.Verify(auth.UserFile, user, password);
         switch (result)
         {
             case HtpasswdResult.Ok:
@@ -143,7 +142,7 @@ public static class AccessModule
 
     private static int Unauthorized(RequestContext ctx, AuthBasicSettings auth)
     {
-        var realm = auth.Realm!.Evaluate(ctx).Replace("\"", "\\\"", StringComparison.Ordinal);
+        string realm = auth.Realm!.Evaluate(ctx).Replace("\"", "\\\"", StringComparison.Ordinal);
         ctx.Response.Headers.WWWAuthenticate = $"Basic realm=\"{realm}\"";
         return StatusCodes.Status401Unauthorized;
     }

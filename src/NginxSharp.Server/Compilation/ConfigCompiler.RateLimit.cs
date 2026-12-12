@@ -9,20 +9,20 @@ namespace NginxSharp.Server.Compilation;
 
 public sealed partial class ConfigCompiler
 {
-    private readonly Dictionary<string, RateZone> _rateZones = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RateZone> _rateZones = [with(StringComparer.Ordinal)];
 
     private void CompileRateZones(ConfigBlock block)
     {
-        foreach (var d in block.All("limit_req_zone"))
+        foreach (Directive d in block.All("limit_req_zone"))
         {
             string? name = null;
             long size = 0;
             int rate = 0, period = 1000;
-            foreach (var arg in d.Args.Skip(1))
+            foreach (string? arg in d.Args.Skip(1))
             {
                 if (name is null && arg.StartsWith("zone=", StringComparison.Ordinal))
                 {
-                    var colon = arg.IndexOf(':', 5);
+                    int colon = arg.IndexOf(':', 5);
                     if (colon <= 5 || !NginxValues.TryParseSize(arg[(colon + 1)..], out size) || size < 32768)
                     {
                         throw new ConfigException($"invalid zone size \"{arg}\" (minimum 32k)", d);
@@ -32,7 +32,7 @@ public sealed partial class ConfigCompiler
                 }
                 else if (rate == 0 && arg.StartsWith("rate=", StringComparison.Ordinal))
                 {
-                    var value = arg[5..];
+                    string value = arg[5..];
                     if (value.EndsWith("r/m", StringComparison.Ordinal) || value.EndsWith("r/s", StringComparison.Ordinal))
                     {
                         period = value[^1] == 'm' ? 60000 : 1000;
@@ -61,7 +61,7 @@ public sealed partial class ConfigCompiler
 
     private RateLimitSettings? CompileRateLimit(Scope scope)
     {
-        var status = 503;
+        int status = 503;
         if (scope.Get("limit_req_status") is { } s)
         {
             status = PositiveNumber(s, s.Args[0]);
@@ -71,7 +71,7 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        var level = DiagnosticLevel.Error;
+        DiagnosticLevel level = DiagnosticLevel.Error;
         if (scope.Get("limit_req_log_level") is { } log)
         {
             level = ParseLevel(log, log.Args[0]);
@@ -82,11 +82,11 @@ public sealed partial class ConfigCompiler
         }
 
         List<RateRule> rules = [];
-        foreach (var d in scope.GetAll("limit_req"))
+        foreach (Directive d in scope.GetAll("limit_req"))
         {
             RateZone? zone = null;
             int burst = 0, delay = 0;
-            foreach (var arg in d.Args)
+            foreach (string arg in d.Args)
             {
                 if (zone is null && arg.StartsWith("zone=", StringComparison.Ordinal))
                 {
@@ -124,7 +124,9 @@ public sealed partial class ConfigCompiler
         return rules.Count == 0 ? null : new RateLimitSettings([.. rules], status, scope.Flag("limit_req_dry_run", false), level);
     }
 
-    private static int PositiveNumber(Directive d, string value) =>
-        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0
+    private static int PositiveNumber(Directive d, string value)
+    {
+        return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > 0
             ? n : throw ConfigException.InvalidValue(d, value);
+    }
 }

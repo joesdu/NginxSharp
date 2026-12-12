@@ -1,9 +1,11 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Pipeline;
+using NginxSharp.Server.Variables;
 
 namespace NginxSharp.Server.Modules.StaticFiles;
 
@@ -15,27 +17,27 @@ public static class StaticFileHandler
     /// <summary><c>$document_root</c>: the evaluated <c>root</c> (or <c>alias</c>) of the current location.</summary>
     public static string DocumentRoot(RequestContext ctx)
     {
-        var loc = ctx.Location;
-        var value = loc.Alias is not null ? loc.Alias.Evaluate(ctx) : loc.Root.Evaluate(ctx);
-        var full = ctx.Config.Paths.Resolve(value);
+        LocationConfig loc = ctx.Location;
+        string value = loc.Alias is not null ? loc.Alias.Evaluate(ctx) : loc.Root.Evaluate(ctx);
+        string full = ctx.Config.Paths.Resolve(value);
         return full.Length > 1 ? full.TrimEnd('/', '\\') : full;
     }
 
     /// <summary>Maps a URI to a file system path (<c>ngx_http_map_uri_to_path</c>).</summary>
     public static string MapPath(RequestContext ctx, string uri)
     {
-        var loc = ctx.Location;
+        LocationConfig loc = ctx.Location;
         string path;
         if (loc.Alias is not null)
         {
-            var alias = loc.Alias.Evaluate(ctx);
+            string alias = loc.Alias.Evaluate(ctx);
             if (loc.HasRegexAlias)
             {
                 path = alias;
             }
             else
             {
-                var rest = uri.Length >= loc.Pattern.Length && uri.StartsWith(loc.Pattern, StringComparison.OrdinalIgnoreCase)
+                string rest = uri.Length >= loc.Pattern.Length && uri.StartsWith(loc.Pattern, StringComparison.OrdinalIgnoreCase)
                     ? uri[loc.Pattern.Length..]
                     : uri;
                 path = alias + rest;
@@ -46,7 +48,7 @@ public static class StaticFileHandler
             path = loc.Root.Evaluate(ctx).TrimEnd('/') + uri;
         }
 
-        var full = ctx.Config.Paths.Resolve(path);
+        string full = ctx.Config.Paths.Resolve(path);
         if (uri.EndsWith('/') && !full.EndsWith(Path.DirectorySeparatorChar))
         {
             full += Path.DirectorySeparatorChar;
@@ -63,7 +65,7 @@ public static class StaticFileHandler
             return false;
         }
 
-        foreach (var segment in uri.Split('/'))
+        foreach (string segment in uri.Split('/'))
         {
             if (segment.Length == 0)
             {
@@ -75,7 +77,7 @@ public static class StaticFileHandler
                 return true;
             }
 
-            var stem = segment.Split('.')[0].ToUpperInvariant();
+            string stem = segment.Split('.')[0].ToUpperInvariant();
             if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" || (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) && char.IsAsciiDigit(stem[3])))
             {
                 return true;
@@ -86,14 +88,14 @@ public static class StaticFileHandler
 
         static bool IsShortName(string segment)
         {
-            var tilde = segment.IndexOf('~', StringComparison.Ordinal);
+            int tilde = segment.IndexOf('~', StringComparison.Ordinal);
             return tilde >= 0 && tilde + 1 < segment.Length && char.IsAsciiDigit(segment[tilde + 1]);
         }
     }
 
     public static async Task<PhaseResult> HandleAsync(RequestContext ctx)
     {
-        var method = ctx.Method;
+        string method = ctx.Method;
         if (method is not ("GET" or "HEAD" or "POST"))
         {
             return new Finish(StatusCodes.Status405MethodNotAllowed);
@@ -109,7 +111,7 @@ public static class StaticFileHandler
             return await HandleDirectoryAsync(ctx);
         }
 
-        var path = MapPath(ctx, ctx.Uri);
+        string path = MapPath(ctx, ctx.Uri);
         ctx.RequestFilename = path;
         if (Directory.Exists(path))
         {
@@ -138,10 +140,10 @@ public static class StaticFileHandler
 
     private static async Task<PhaseResult> HandleDirectoryAsync(RequestContext ctx)
     {
-        var dir = MapPath(ctx, ctx.Uri);
-        foreach (var index in ctx.Location.Index)
+        string dir = MapPath(ctx, ctx.Uri);
+        foreach (ComplexValue index in ctx.Location.Index)
         {
-            var name = index.Evaluate(ctx);
+            string name = index.Evaluate(ctx);
             if (name.Length == 0)
             {
                 continue;
@@ -190,27 +192,27 @@ public static class StaticFileHandler
             return location;
         }
 
-        var scheme = ctx.Request.IsHttps ? "https" : "http";
-        var host = ctx.Location.ServerNameInRedirect ? ctx.Server.PrimaryName : ctx.RequestHost ?? ctx.Server.PrimaryName;
+        string scheme = ctx.Request.IsHttps ? "https" : "http";
+        string host = ctx.Location.ServerNameInRedirect ? ctx.Server.PrimaryName : ctx.RequestHost ?? ctx.Server.PrimaryName;
         if (string.IsNullOrEmpty(host))
         {
             host = ctx.LocalAddress.ToString();
         }
 
-        var port = ctx.Http.Connection.LocalPort;
-        var showPort = ctx.Location.PortInRedirect && port != 0 && !(scheme == "http" && port == 80) && !(scheme == "https" && port == 443);
+        int port = ctx.Http.Connection.LocalPort;
+        bool showPort = ctx.Location.PortInRedirect && port != 0 && !(scheme == "http" && port == 80) && !(scheme == "https" && port == 443);
         return showPort ? $"{scheme}://{host}:{port}{location}" : $"{scheme}://{host}{location}";
     }
 
     private static async Task<PhaseResult> SendFileAsync(RequestContext ctx, FileInfo file)
     {
-        var response = ctx.Response;
-        var request = ctx.Request;
-        var length = file.Length;
-        var modified = file.LastWriteTimeUtc;
+        HttpResponse response = ctx.Response;
+        HttpRequest request = ctx.Request;
+        long length = file.Length;
+        DateTime modified = file.LastWriteTimeUtc;
         var modifiedSeconds = new DateTimeOffset(modified.Ticks - (modified.Ticks % TimeSpan.TicksPerSecond), TimeSpan.Zero);
-        var status = ctx.OverrideStatus ?? StatusCodes.Status200OK;
-        var etag = $"\"{new DateTimeOffset(modified).ToUnixTimeSeconds():x}-{length:x}\"";
+        int status = ctx.OverrideStatus ?? StatusCodes.Status200OK;
+        string etag = $"\"{new DateTimeOffset(modified).ToUnixTimeSeconds():x}-{length:x}\"";
 
         response.ContentType = ctx.Location.Types.Get(file.Name) ?? ctx.Location.DefaultType;
         if (status == StatusCodes.Status200OK)
@@ -226,16 +228,16 @@ public static class StaticFileHandler
             {
                 response.StatusCode = StatusCodes.Status304NotModified;
                 ctx.Status = StatusCodes.Status304NotModified;
-                response.Headers.Remove(HeaderNames.AcceptRanges);
+                _ = response.Headers.Remove(HeaderNames.AcceptRanges);
                 return Handled.Instance;
             }
         }
 
         long offset = 0;
-        var count = length;
+        long count = length;
         if (status == StatusCodes.Status200OK && request.Headers.Range.Count > 0 && RangeApplies(request, etag, modifiedSeconds))
         {
-            var range = ParseRange(request.Headers.Range.ToString(), length);
+            (long Start, long End)? range = ParseRange(request.Headers.Range.ToString(), length);
             if (range is null)
             {
                 response.Headers.ContentRange = $"bytes */{length}";
@@ -262,7 +264,7 @@ public static class StaticFileHandler
         await using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (offset > 0)
         {
-            stream.Seek(offset, SeekOrigin.Begin);
+            _ = stream.Seek(offset, SeekOrigin.Begin);
         }
 
         await CopyAsync(stream, response.Body, count, ctx.Http.RequestAborted);
@@ -271,16 +273,16 @@ public static class StaticFileHandler
 
     private static bool NotModified(RequestContext ctx, HttpRequest request, string etag, DateTimeOffset modified)
     {
-        var inm = request.Headers.IfNoneMatch;
+        StringValues inm = request.Headers.IfNoneMatch;
         if (inm.Count > 0)
         {
-            var value = inm.ToString();
+            string value = inm.ToString();
             return value == "*" || value.Split(',').Any(t => t.Trim().TrimStart('W', '/') == etag);
         }
 
-        var ims = request.Headers.IfModifiedSince;
+        StringValues ims = request.Headers.IfModifiedSince;
         if (ims.Count == 0 || ctx.Location.IfModifiedSince == IfModifiedSinceMode.Off ||
-            !DateTimeOffset.TryParse(ims.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var since))
+            !DateTimeOffset.TryParse(ims.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset since))
         {
             return false;
         }
@@ -290,19 +292,19 @@ public static class StaticFileHandler
 
     private static bool RangeApplies(HttpRequest request, string etag, DateTimeOffset modified)
     {
-        var ifRange = request.Headers.IfRange;
+        StringValues ifRange = request.Headers.IfRange;
         if (ifRange.Count == 0)
         {
             return true;
         }
 
-        var value = ifRange.ToString();
+        string value = ifRange.ToString();
         if (value.StartsWith('"') || value.StartsWith("W/", StringComparison.Ordinal))
         {
             return value == etag;
         }
 
-        return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) && date == modified;
+        return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset date) && date == modified;
     }
 
     /// <summary>Parses a single byte range. Returns <see langword="null"/> if unsatisfiable; the whole file for multi-range requests.</summary>
@@ -313,23 +315,23 @@ public static class StaticFileHandler
             return (0, length - 1);
         }
 
-        var spec = header[6..].Trim();
+        string spec = header[6..].Trim();
         if (spec.Contains(',', StringComparison.Ordinal))
         {
             return (0, length - 1);
         }
 
-        var dash = spec.IndexOf('-', StringComparison.Ordinal);
+        int dash = spec.IndexOf('-', StringComparison.Ordinal);
         if (dash < 0)
         {
             return (0, length - 1);
         }
 
-        var first = spec[..dash].Trim();
-        var last = spec[(dash + 1)..].Trim();
+        string first = spec[..dash].Trim();
+        string last = spec[(dash + 1)..].Trim();
         if (first.Length == 0)
         {
-            if (!long.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out var suffix) || suffix == 0 || length == 0)
+            if (!long.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out long suffix) || suffix == 0 || length == 0)
             {
                 return null;
             }
@@ -337,12 +339,12 @@ public static class StaticFileHandler
             return (Math.Max(0, length - suffix), length - 1);
         }
 
-        if (!long.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var start) || start >= length)
+        if (!long.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out long start) || start >= length)
         {
             return null;
         }
 
-        var end = length - 1;
+        long end = length - 1;
         if (last.Length > 0)
         {
             if (!long.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out end) || end < start)
@@ -358,12 +360,12 @@ public static class StaticFileHandler
 
     private static async Task CopyAsync(Stream source, Stream destination, long count, CancellationToken token)
     {
-        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(BufferSize);
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(BufferSize);
         try
         {
             while (count > 0)
             {
-                var read = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, count)), token);
+                int read = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, count)), token);
                 if (read == 0)
                 {
                     break;

@@ -8,12 +8,12 @@ namespace NginxSharp.Server.Compilation;
 
 public sealed partial class ConfigCompiler
 {
-    private readonly Dictionary<string, ProxyCacheZone> _proxyCaches = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ProxyCacheZone> _proxyCaches = [with(StringComparer.Ordinal)];
 
     private void CompileProxyCaches(Scope http)
     {
-        HashSet<string> paths = new(StringComparer.Ordinal);
-        foreach (var d in http.Block.All("proxy_cache_path"))
+        HashSet<string> paths = [with(StringComparer.Ordinal)];
+        foreach (Directive d in http.Block.All("proxy_cache_path"))
         {
             // Memory only: the path identifies a zone, never a filesystem destination.
             if (string.IsNullOrWhiteSpace(d.Args[0]) || d.Args[0].Contains('$') || !paths.Add(d.Args[0]))
@@ -25,7 +25,7 @@ public sealed partial class ConfigCompiler
             long keys = 0;
             long? max = null;
             TimeSpan? inactive = null;
-            foreach (var option in d.Args.Skip(1))
+            foreach (string? option in d.Args.Skip(1))
             {
                 switch (option.Split('='))
                 {
@@ -54,15 +54,17 @@ public sealed partial class ConfigCompiler
         _ = ParseProxyCache(http);
     }
 
-    private static long CacheSize(Directive d, string value) =>
-        value.Length <= 13 && NginxValues.TryParseSize(value, out var bytes) && bytes > 0 && bytes <= 1L << 40
+    private static long CacheSize(Directive d, string value)
+    {
+        return value.Length <= 13 && NginxValues.TryParseSize(value, out long bytes) && bytes > 0 && bytes <= 1L << 40
             ? bytes : throw ConfigException.InvalidValue(d, value);
+    }
 
     private static TimeSpan CacheTime(Directive d, string value)
     {
         try
         {
-            if (NginxValues.TryParseTime(value, out var time) && time > TimeSpan.Zero && time <= TimeSpan.FromDays(365))
+            if (NginxValues.TryParseTime(value, out TimeSpan time) && time > TimeSpan.Zero && time <= TimeSpan.FromDays(365))
             {
                 return time;
             }
@@ -77,7 +79,7 @@ public sealed partial class ConfigCompiler
 
     private ProxyCacheSettings? ParseProxyCache(Scope scope)
     {
-        foreach (var name in (string[])["proxy_cache", "proxy_cache_valid", "proxy_cache_key"])
+        foreach (string name in (string[])["proxy_cache", "proxy_cache_valid", "proxy_cache_key"])
         {
             if (scope.Block.All(name).Skip(1).FirstOrDefault() is { } duplicate)
             {
@@ -85,7 +87,7 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        var ttl = TimeSpan.Zero;
+        TimeSpan ttl = TimeSpan.Zero;
         if (scope.Get("proxy_cache_valid") is { } valid)
         {
             if (valid.Args is not ([_] or ["200", _]))
@@ -99,7 +101,7 @@ public sealed partial class ConfigCompiler
         ComplexValue Expression(Directive d, string text)
         {
             var value = ComplexValue.Parse(text, _variables);
-            foreach (var variable in value.VariableNames)
+            foreach (string variable in value.VariableNames)
             {
                 if (!VariableRegistry.IsBuiltin(variable) && !_variables.IsMap(variable) &&
                     !variable.StartsWith("http_", StringComparison.Ordinal) && !variable.StartsWith("arg_", StringComparison.Ordinal) &&
@@ -114,15 +116,15 @@ public sealed partial class ConfigCompiler
         }
 
         ComplexValue[] Conditions(string name) => scope.GetAll(name).SelectMany(d => d.Args.Select(a => Expression(d, a))).ToArray();
-        var key = scope.Get("proxy_cache_key") is { } k ? Expression(k, k.Args[0]) : null;
-        var bypass = Conditions("proxy_cache_bypass");
-        var noCache = Conditions("proxy_no_cache");
+        ComplexValue? key = scope.Get("proxy_cache_key") is { } k ? Expression(k, k.Args[0]) : null;
+        ComplexValue[] bypass = Conditions("proxy_cache_bypass");
+        ComplexValue[] noCache = Conditions("proxy_no_cache");
         if (scope.Get("proxy_cache") is not { } cache || cache.Args[0] == "off")
         {
             return null;
         }
 
-        return _proxyCaches.TryGetValue(cache.Args[0], out var zone)
+        return _proxyCaches.TryGetValue(cache.Args[0], out ProxyCacheZone? zone)
             ? new ProxyCacheSettings(zone, ttl, key, bypass, noCache)
             : throw new ConfigException($"\"proxy_cache\" zone \"{cache.Args[0]}\" is unknown", cache);
     }

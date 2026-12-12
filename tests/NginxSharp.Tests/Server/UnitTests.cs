@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using NginxSharp.Server.Model;
 using NginxSharp.Server.Modules;
 using NginxSharp.Server.Modules.Access;
 using NginxSharp.Server.Modules.StaticFiles;
@@ -21,8 +22,7 @@ public sealed class UnitTests
     [DataRow("/..", null)]
     [DataRow("/a/%2e%2e/%2e%2e/etc", null)]
     [DataRow("/a%00b", null)]
-    public void NormalizesUris(string raw, string? expected) =>
-        Assert.AreEqual(expected, UriNormalizer.Normalize(raw, mergeSlashes: true));
+    public void NormalizesUris(string raw, string? expected) => Assert.AreEqual(expected, UriNormalizer.Normalize(raw, mergeSlashes: true));
 
     [TestMethod]
     public void ReusesNormalizedPathsWithoutSkippingDecoding()
@@ -41,7 +41,7 @@ public sealed class UnitTests
     [DataRow("2G", 2L * 1024 * 1024 * 1024)]
     public void ParsesSizes(string value, long expected)
     {
-        Assert.IsTrue(NginxValues.TryParseSize(value, out var size));
+        Assert.IsTrue(NginxValues.TryParseSize(value, out long size));
         Assert.AreEqual(expected, size);
     }
 
@@ -52,13 +52,12 @@ public sealed class UnitTests
     [DataRow("1d", 86400.0)]
     public void ParsesTimes(string value, double seconds)
     {
-        Assert.IsTrue(NginxValues.TryParseTime(value, out var time));
+        Assert.IsTrue(NginxValues.TryParseTime(value, out TimeSpan time));
         Assert.AreEqual(seconds, Math.Round(time.TotalSeconds, 3));
     }
 
     [TestMethod]
-    public void Md5CryptMatchesReferenceVector() =>
-        Assert.AreEqual("$1$3azHgidD$SrJPt7B.9rekpmwJwtON31", Htpasswd.Md5Crypt("password", "3azHgidD", "$1$"));
+    public void Md5CryptMatchesReferenceVector() => Assert.AreEqual("$1$3azHgidD$SrJPt7B.9rekpmwJwtON31", Htpasswd.Md5Crypt("password", "3azHgidD", "$1$"));
 
     [TestMethod]
     public void VerifiesHtpasswdSchemes()
@@ -66,7 +65,7 @@ public sealed class UnitTests
         Assert.IsTrue(Htpasswd.Check("{PLAIN}secret", "secret"));
         Assert.IsFalse(Htpasswd.Check("{PLAIN}secret", "nope"));
         Assert.IsTrue(Htpasswd.Check("{SHA}5en6G6MezRroT3XKqkdPOmY/BfQ=", "secret"));
-        var apr = Htpasswd.Md5Crypt("secret", "abcdefgh");
+        string apr = Htpasswd.Md5Crypt("secret", "abcdefgh");
         Assert.IsTrue(Htpasswd.Check(apr, "secret"));
         Assert.IsFalse(Htpasswd.Check(apr, "Secret"));
         Assert.IsNull(Htpasswd.Check("$2y$10$abcdefghijklmnopqrstuv", "x"));
@@ -77,8 +76,7 @@ public sealed class UnitTests
     [DataRow("bytes=900-", 1000L, 900L, 999L)]
     [DataRow("bytes=-100", 1000L, 900L, 999L)]
     [DataRow("bytes=0-5000", 1000L, 0L, 999L)]
-    public void ParsesRanges(string header, long length, long start, long end) =>
-        Assert.AreEqual((start, end), StaticFileHandler.ParseRange(header, length));
+    public void ParsesRanges(string header, long length, long start, long end) => Assert.AreEqual((start, end), StaticFileHandler.ParseRange(header, length));
 
     [TestMethod]
     public void UnsatisfiableRangeReturnsNull() => Assert.IsNull(StaticFileHandler.ParseRange("bytes=2000-", 1000));
@@ -98,11 +96,11 @@ public sealed class UnitTests
         var b = new UpstreamPeer("b", 80, 1, 1, TimeSpan.FromSeconds(10), false, false);
         var c = new UpstreamPeer("c", 80, 1, 1, TimeSpan.FromSeconds(10), false, false);
         var group = new UpstreamGroup("g", [a, b, c], BalancerKind.RoundRobin);
-        var ctx = FakeContext();
+        RequestContext ctx = FakeContext();
 
-        var sequence = string.Concat(Enumerable.Range(0, 7).Select(_ =>
+        string sequence = string.Concat(Enumerable.Range(0, 7).Select(_ =>
         {
-            var p = group.Select(ctx, new HashSet<UpstreamPeer>())!;
+            UpstreamPeer p = group.Select(ctx, new HashSet<UpstreamPeer>())!;
             p.Release(false);
             return p.Host;
         }));
@@ -117,18 +115,18 @@ public sealed class UnitTests
         var b = new UpstreamPeer("b", 80, 1, 1, TimeSpan.FromMinutes(5), false, false);
         var backup = new UpstreamPeer("z", 80, 1, 1, TimeSpan.FromMinutes(5), true, false);
         var group = new UpstreamGroup("g", [a, b, backup], BalancerKind.RoundRobin);
-        var ctx = FakeContext();
+        RequestContext ctx = FakeContext();
 
         group.Select(ctx, new HashSet<UpstreamPeer>([b]))!.Release(true);
-        for (var i = 0; i < 4; i++)
+        for (int i = 0; i < 4; i++)
         {
-            var p = group.Select(ctx, new HashSet<UpstreamPeer>())!;
+            UpstreamPeer p = group.Select(ctx, new HashSet<UpstreamPeer>())!;
             Assert.AreEqual("b", p.Host);
             p.Release(false);
         }
 
         group.Select(ctx, new HashSet<UpstreamPeer>([a]))!.Release(true);
-        var fallback = group.Select(ctx, new HashSet<UpstreamPeer>())!;
+        UpstreamPeer fallback = group.Select(ctx, new HashSet<UpstreamPeer>())!;
         Assert.AreEqual("z", fallback.Host);
     }
 
@@ -139,11 +137,11 @@ public sealed class UnitTests
         using var dir = new TempDir();
         var registry = new NginxSharp.Server.Variables.VariableRegistry();
         var group = new UpstreamGroup("g", peers, BalancerKind.Hash, NginxSharp.Server.Variables.ComplexValue.Parse("$request_uri", registry), consistent: true);
-        var first = group.Select(FakeContext("/item/42"), new HashSet<UpstreamPeer>())!;
+        UpstreamPeer first = group.Select(FakeContext("/item/42"), new HashSet<UpstreamPeer>())!;
         first.Release(false);
-        for (var i = 0; i < 5; i++)
+        for (int i = 0; i < 5; i++)
         {
-            var again = group.Select(FakeContext("/item/42"), new HashSet<UpstreamPeer>())!;
+            UpstreamPeer again = group.Select(FakeContext("/item/42"), new HashSet<UpstreamPeer>())!;
             Assert.AreSame(first, again);
             again.Release(false);
         }
@@ -152,7 +150,7 @@ public sealed class UnitTests
     private static RequestContext FakeContext(string path = "/")
     {
         using var dir = new TempDir();
-        var config = TestConfig.Compile("events {} http { access_log off; server { listen 8080; } }", dir);
+        RuntimeConfig config = TestConfig.Compile("events {} http { access_log off; server { listen 8080; } }", dir);
         var http = new DefaultHttpContext();
         http.Request.Path = path;
         http.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("10.1.2.3");

@@ -21,19 +21,22 @@ public sealed class LogFormat(string name, LogEscape escape, ComplexValue format
 
     public string Name { get; } = name;
 
-    public string Render(RequestContext ctx) => escape switch
+    public string Render(RequestContext ctx)
     {
-        LogEscape.Json => format.Evaluate(ctx, v => v is null ? "" : JsonEscape(v)),
-        LogEscape.None => format.Evaluate(ctx, v => v ?? "-"),
-        _ => format.Evaluate(ctx, v => v is null ? "-" : DefaultEscape(v)),
-    };
+        return escape switch
+        {
+            LogEscape.Json => format.Evaluate(ctx, v => v is null ? "" : JsonEscape(v)),
+            LogEscape.None => format.Evaluate(ctx, v => v ?? "-"),
+            _ => format.Evaluate(ctx, v => v is null ? "-" : DefaultEscape(v)),
+        };
+    }
 
     private static string DefaultEscape(string value)
     {
-        var needs = false;
-        foreach (var c in value)
+        bool needs = false;
+        foreach (char c in value)
         {
-            if (c is '"' or '\\' || c < 0x20 || c >= 0x7f)
+            if (c is '"' or '\\' or < (char)0x20 or >= (char)0x7f)
             {
                 needs = true;
                 break;
@@ -46,25 +49,22 @@ public sealed class LogFormat(string name, LogEscape escape, ComplexValue format
         }
 
         var sb = new StringBuilder(value.Length + 16);
-        foreach (var b in Encoding.UTF8.GetBytes(value))
+        foreach (byte b in Encoding.UTF8.GetBytes(value))
         {
-            if (b is (byte)'"' or (byte)'\\' || b < 0x20 || b >= 0x7f)
+            if (b is (byte)'"' or (byte)'\\' or < 0x20 or >= 0x7f)
             {
-                sb.Append("\\x").Append(b.ToString("X2", CultureInfo.InvariantCulture));
+                _ = sb.Append("\\x").Append(b.ToString("X2", CultureInfo.InvariantCulture));
             }
             else
             {
-                sb.Append((char)b);
+                _ = sb.Append((char)b);
             }
         }
 
         return sb.ToString();
     }
 
-    private static string JsonEscape(string value)
-    {
-        return JsonEncodedText.Encode(value).Value;
-    }
+    private static string JsonEscape(string value) => JsonEncodedText.Encode(value).Value;
 }
 
 /// <summary>Buffered, background writer for one access log file.</summary>
@@ -92,13 +92,13 @@ public sealed class AccessLogWriter : IAsyncDisposable
 
     public TimeSpan FlushInterval { get; }
 
-    public void Write(string line) => _channel.Writer.TryWrite(line);
+    public void Write(string line) => _ = _channel.Writer.TryWrite(line);
 
     public void Reopen() => _reopen = true;
 
     public async ValueTask DisposeAsync()
     {
-        _channel.Writer.TryComplete();
+        _ = _channel.Writer.TryComplete();
         await _pump.ConfigureAwait(false);
         lock (_lock)
         {
@@ -109,8 +109,8 @@ public sealed class AccessLogWriter : IAsyncDisposable
 
     private async Task PumpAsync()
     {
-        var reader = _channel.Reader;
-        var lastFlush = System.Diagnostics.Stopwatch.GetTimestamp();
+        ChannelReader<string> reader = _channel.Reader;
+        long lastFlush = System.Diagnostics.Stopwatch.GetTimestamp();
         while (true)
         {
             bool more;
@@ -131,8 +131,8 @@ public sealed class AccessLogWriter : IAsyncDisposable
                 return;
             }
 
-            var writer = EnsureWriter();
-            while (reader.TryRead(out var line))
+            StreamWriter? writer = EnsureWriter();
+            while (reader.TryRead(out string? line))
             {
                 try
                 {
@@ -166,7 +166,7 @@ public sealed class AccessLogWriter : IAsyncDisposable
             {
                 try
                 {
-                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+                    _ = Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
                     var stream = new FileStream(Path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
                     _writer = new StreamWriter(stream, new UTF8Encoding(false), 64 * 1024) { AutoFlush = false };
                 }
@@ -198,7 +198,7 @@ public sealed class AccessLogWriter : IAsyncDisposable
 /// <summary>Owns all access log writers of a configuration generation (one per file path).</summary>
 public sealed class AccessLogManager : IAsyncDisposable
 {
-    private readonly Dictionary<string, AccessLogWriter> _writers = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, AccessLogWriter> _writers = [with(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
     private readonly bool _open;
 
     public AccessLogManager(bool open) => _open = open;
@@ -213,7 +213,7 @@ public sealed class AccessLogManager : IAsyncDisposable
 
         lock (_writers)
         {
-            if (!_writers.TryGetValue(path, out var writer))
+            if (!_writers.TryGetValue(path, out AccessLogWriter? writer))
             {
                 writer = new AccessLogWriter(path, flush);
                 _writers[path] = writer;
@@ -227,7 +227,7 @@ public sealed class AccessLogManager : IAsyncDisposable
     {
         lock (_writers)
         {
-            foreach (var w in _writers.Values)
+            foreach (AccessLogWriter w in _writers.Values)
             {
                 w.Reopen();
             }
@@ -243,7 +243,7 @@ public sealed class AccessLogManager : IAsyncDisposable
             _writers.Clear();
         }
 
-        foreach (var w in writers)
+        foreach (AccessLogWriter w in writers)
         {
             await w.DisposeAsync().ConfigureAwait(false);
         }

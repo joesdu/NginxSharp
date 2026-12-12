@@ -57,7 +57,7 @@ public sealed class ControlChannel : IAsyncDisposable
                 await server.WaitForConnectionAsync(token);
                 using var reader = new StreamReader(server, leaveOpen: true);
                 await using var writer = new StreamWriter(server, leaveOpen: true) { AutoFlush = true };
-                var command = (await reader.ReadLineAsync(token))?.Trim() ?? "";
+                string command = (await reader.ReadLineAsync(token))?.Trim() ?? "";
                 string response;
                 try
                 {

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Primitives;
 using NginxSharp.Server.Pipeline;
 
 namespace NginxSharp.Server.Variables;
@@ -23,12 +24,12 @@ public sealed class VariableRegistry
         ("http_", name => ctx => ctx.Header(name.Replace('_', '-'))),
         ("sent_http_", name => ctx => SentHeader(ctx, name.Replace('_', '-'))),
         ("upstream_http_", name => ctx => UpstreamHeader(ctx, name.Replace('_', '-'))),
-        ("cookie_", name => ctx => ctx.Request.Cookies.TryGetValue(name, out var v) ? v : null),
+        ("cookie_", name => ctx => ctx.Request.Cookies.TryGetValue(name, out string? v) ? v : null),
         ("arg_", name => ctx => QueryArg(ctx.Args, name)),
     ];
 
-    private readonly Dictionary<string, MapDefinition> _maps = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, GeoDefinition> _geos = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MapDefinition> _maps = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, GeoDefinition> _geos = [with(StringComparer.Ordinal)];
 
     internal void AddGeo(string name, GeoDefinition geo) => _geos[name] = geo;
 
@@ -42,30 +43,30 @@ public sealed class VariableRegistry
     {
         if (name.Length == 1 && char.IsAsciiDigit(name[0]))
         {
-            var index = name[0] - '0';
+            int index = name[0] - '0';
             return ctx => ctx.Captures is { } c && index < c.Length ? c[index] : null;
         }
 
-        if (_geos.TryGetValue(name, out var geo))
+        if (_geos.TryGetValue(name, out GeoDefinition? geo))
         {
             return GuardLookup(geo.Evaluate);
         }
 
-        if (_maps.TryGetValue(name, out var map))
+        if (_maps.TryGetValue(name, out MapDefinition? map))
         {
             return GuardLookup(map.Evaluate);
         }
 
-        if (Builtins.TryGetValue(name, out var getter))
+        if (Builtins.TryGetValue(name, out VariableGetter? getter))
         {
             return getter;
         }
 
-        foreach (var (prefix, factory) in Prefixes)
+        foreach ((string? prefix, Func<string, VariableGetter>? factory) in Prefixes)
         {
             if (name.StartsWith(prefix, StringComparison.Ordinal) && name.Length > prefix.Length)
             {
-                var inner = factory(name[prefix.Length..]);
+                VariableGetter inner = factory(name[prefix.Length..]);
                 return ctx => ctx.GetVariable(name) ?? inner(ctx);
             }
         }
@@ -73,7 +74,9 @@ public sealed class VariableRegistry
         return ctx => ctx.GetVariable(name);
     }
 
-    private static VariableGetter GuardLookup(VariableGetter lookup) => ctx =>
+    private static VariableGetter GuardLookup(VariableGetter lookup)
+    {
+        return ctx =>
     {
         if (ctx.LookupDepth >= 64)
         {
@@ -90,6 +93,7 @@ public sealed class VariableRegistry
             ctx.LookupDepth--;
         }
     };
+    }
 
     public static string? QueryArg(string? args, string name)
     {
@@ -98,10 +102,10 @@ public sealed class VariableRegistry
             return null;
         }
 
-        foreach (var pair in args.Split('&'))
+        foreach (string pair in args.Split('&'))
         {
-            var eq = pair.IndexOf('=', StringComparison.Ordinal);
-            var key = eq < 0 ? pair : pair[..eq];
+            int eq = pair.IndexOf('=', StringComparison.Ordinal);
+            string key = eq < 0 ? pair : pair[..eq];
             if (key.Equals(name, StringComparison.OrdinalIgnoreCase))
             {
                 return eq < 0 ? "" : pair[(eq + 1)..];
@@ -113,19 +117,19 @@ public sealed class VariableRegistry
 
     private static string? SentHeader(RequestContext ctx, string name)
     {
-        var v = ctx.Response.Headers[name];
+        StringValues v = ctx.Response.Headers[name];
         return v.Count == 0 ? null : v.ToString();
     }
 
     private static string? UpstreamHeader(RequestContext ctx, string name)
     {
-        var response = ctx.UpstreamResponse;
+        HttpResponseMessage? response = ctx.UpstreamResponse;
         if (response is null)
         {
             return null;
         }
 
-        if (response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values))
+        if (response.Headers.TryGetValues(name, out IEnumerable<string>? values) || response.Content.Headers.TryGetValues(name, out values))
         {
             return string.Join(", ", values);
         }
@@ -135,8 +139,7 @@ public sealed class VariableRegistry
 
     private static string Msec(DateTimeOffset t) => (t.ToUnixTimeMilliseconds() / 1000.0).ToString("F3", CultureInfo.InvariantCulture);
 
-    private static string TimeLocal(DateTimeOffset t) =>
-        t.ToString("dd/MMM/yyyy:HH:mm:ss ", CultureInfo.InvariantCulture) + t.ToString("zzz", CultureInfo.InvariantCulture).Replace(":", "", StringComparison.Ordinal);
+    private static string TimeLocal(DateTimeOffset t) => t.ToString("dd/MMM/yyyy:HH:mm:ss ", CultureInfo.InvariantCulture) + t.ToString("zzz", CultureInfo.InvariantCulture).Replace(":", "", StringComparison.Ordinal);
 
     private static string Port(int port) => port == 0 ? "" : port.ToString(CultureInfo.InvariantCulture);
 
@@ -217,21 +220,21 @@ public sealed class VariableRegistry
 
     private static string NewRequestId(RequestContext ctx)
     {
-        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        string id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         ctx.SetVariable("\0request_id", id);
         return id;
     }
 
     private static long ConnectionNumber(RequestContext ctx)
     {
-        var id = ctx.Http.Features.Get<IHttpConnectionFeature>()?.ConnectionId ?? ctx.Http.Connection.Id;
+        string id = ctx.Http.Features.Get<IHttpConnectionFeature>()?.ConnectionId ?? ctx.Http.Connection.Id;
         return (uint)StringComparer.Ordinal.GetHashCode(id);
     }
 
     private static long EstimateHeaderSize(HttpResponse response)
     {
         long size = 17;
-        foreach (var (key, value) in response.Headers)
+        foreach ((string? key, StringValues value) in response.Headers)
         {
             size += key.Length + 4 + value.ToString().Length;
         }
@@ -242,7 +245,7 @@ public sealed class VariableRegistry
     private static long EstimateRequestSize(RequestContext ctx)
     {
         long size = ctx.Request.Method.Length + ctx.RequestUri.Length + ctx.Request.Protocol.Length + 4;
-        foreach (var (key, value) in ctx.Request.Headers)
+        foreach ((string? key, StringValues value) in ctx.Request.Headers)
         {
             size += key.Length + 4 + value.ToString().Length;
         }

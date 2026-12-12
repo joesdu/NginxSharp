@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using NginxSharp.Configuration;
 using NginxSharp.Configuration.Syntax;
 using NginxSharp.Server.Model;
@@ -59,7 +58,7 @@ public sealed class RewriteProgram(RewriteInstruction[] instructions)
     public static RewriteProgram Compile(ConfigBlock block, VariableRegistry variables, Func<Directive, LocationConfig?>? compileIf)
     {
         List<RewriteInstruction> list = [];
-        foreach (var d in block.Directives)
+        foreach (Directive d in block.Directives)
         {
             switch (d.Name)
             {
@@ -86,7 +85,7 @@ public sealed class RewriteProgram(RewriteInstruction[] instructions)
 
     private static RewriteRule CompileRewrite(Directive d, VariableRegistry variables)
     {
-        var flag = RewriteFlag.None;
+        RewriteFlag flag = RewriteFlag.None;
         if (d.Args.Count == 3)
         {
             flag = d.Args[2] switch
@@ -99,8 +98,8 @@ public sealed class RewriteProgram(RewriteInstruction[] instructions)
             };
         }
 
-        var replacement = d.Args[1];
-        var absolute = IsAbsoluteUrl(replacement);
+        string replacement = d.Args[1];
+        bool absolute = IsAbsoluteUrl(replacement);
         return new RewriteRule(NginxRegex.Create(d.Args[0], false, d), ComplexValue.Parse(replacement, variables), flag, absolute);
     }
 
@@ -116,12 +115,11 @@ public sealed class RewriteProgram(RewriteInstruction[] instructions)
             return new ReturnRule(302, ComplexValue.Parse(d.Args[0], variables));
         }
 
-        var status = int.TryParse(d.Args[0], out var s) && s is >= 0 and <= 999 ? s : throw new ConfigException($"invalid return code \"{d.Args[0]}\"", d);
+        int status = int.TryParse(d.Args[0], out int s) && s is >= 0 and <= 999 ? s : throw new ConfigException($"invalid return code \"{d.Args[0]}\"", d);
         return new ReturnRule(status, d.Args.Count == 2 ? ComplexValue.Parse(d.Args[1], variables) : null);
     }
 
-    public static bool IsAbsoluteUrl(string value) =>
-        value.StartsWith("http://", StringComparison.Ordinal) || value.StartsWith("https://", StringComparison.Ordinal) || value.StartsWith("$scheme", StringComparison.Ordinal);
+    public static bool IsAbsoluteUrl(string value) => value.StartsWith("http://", StringComparison.Ordinal) || value.StartsWith("https://", StringComparison.Ordinal) || value.StartsWith("$scheme", StringComparison.Ordinal);
 
     public static IfCondition CompileCondition(Directive d, VariableRegistry variables)
     {
@@ -160,9 +158,9 @@ public sealed class RewriteProgram(RewriteInstruction[] instructions)
                 return new VariableTest(ComplexValue.Parse(args[0], variables));
             case 2:
                 {
-                    var op = args[0];
-                    var negate = op.StartsWith('!');
-                    var o = negate ? op[1..] : op;
+                    string op = args[0];
+                    bool negate = op.StartsWith('!');
+                    string o = negate ? op[1..] : op;
                     if (o is "-f" or "-d" or "-e" or "-x")
                     {
                         return new FileTest(ComplexValue.Parse(args[1], variables), o[1], negate);

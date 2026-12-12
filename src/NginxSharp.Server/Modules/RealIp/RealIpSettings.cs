@@ -1,5 +1,6 @@
 using System.Net;
 using NginxSharp.Configuration;
+using NginxSharp.Configuration.Syntax;
 using NginxSharp.Server.Compilation;
 using NginxSharp.Server.Pipeline;
 using NginxSharp.Server.Util;
@@ -10,7 +11,7 @@ internal sealed class RealIpSettings(IPNetwork[] trusted, string header, bool re
 {
     public static RealIpSettings? Compile(Scope scope)
     {
-        var sources = scope.GetAll("set_real_ip_from");
+        IReadOnlyList<Directive> sources = scope.GetAll("set_real_ip_from");
         if (scope.Get("real_ip_recursive") is { } flag && flag.Args[0] is not ("on" or "off"))
         {
             throw ConfigException.InvalidValue(flag, flag.Args[0]);
@@ -41,12 +42,12 @@ internal sealed class RealIpSettings(IPNetwork[] trusted, string header, bool re
             return;
         }
 
-        var chain = ctx.Header(header).AsSpan();
+        ReadOnlySpan<char> chain = ctx.Header(header).AsSpan();
         while (!chain.IsEmpty)
         {
-            var comma = chain.LastIndexOf(',');
-            var part = chain[(comma + 1)..].Trim();
-            if (!IPEndPoint.TryParse(part, out var peer) || !IpLiteral.ValidEndpoint(part, peer))
+            int comma = chain.LastIndexOf(',');
+            ReadOnlySpan<char> part = chain[(comma + 1)..].Trim();
+            if (!IPEndPoint.TryParse(part, out IPEndPoint? peer) || !IpLiteral.ValidEndpoint(part, peer))
             {
                 break;
             }
@@ -63,7 +64,7 @@ internal sealed class RealIpSettings(IPNetwork[] trusted, string header, bool re
 
     private bool Trusted(IPAddress address)
     {
-        foreach (var network in trusted)
+        foreach (IPNetwork network in trusted)
         {
             if (network.Contains(address))
             {

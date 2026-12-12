@@ -23,9 +23,9 @@ public sealed class MimeTypes
     public static MimeTypes Parse(ConfigBlock block)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in block.Directives)
+        foreach (Directive d in block.Directives)
         {
-            foreach (var ext in d.Args)
+            foreach (string ext in d.Args)
             {
                 map[ext] = d.Name;
             }
@@ -36,13 +36,13 @@ public sealed class MimeTypes
 
     public string? Get(string path)
     {
-        var name = Path.GetFileName(path.AsSpan());
-        var dot = name.LastIndexOf('.');
+        ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
+        int dot = name.LastIndexOf('.');
         if (dot < 0 || dot == name.Length - 1)
         {
             return null;
         }
 
-        return _byExtension.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name[(dot + 1)..], out var type) ? type : null;
+        return _byExtension.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name[(dot + 1)..], out string? type) ? type : null;
     }
 }

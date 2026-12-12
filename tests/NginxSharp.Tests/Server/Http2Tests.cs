@@ -1,5 +1,5 @@
 using System.Net;
-using System.Net.Http;
+using NginxSharp.Configuration;
 
 namespace NginxSharp.Tests.Server;
 
@@ -9,8 +9,8 @@ public sealed class Http2Tests(TestContext testContext)
     [TestMethod]
     public async Task ServesH2cPriorKnowledgeOnPlainListen()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 server {
@@ -23,7 +23,7 @@ public sealed class Http2Tests(TestContext testContext)
 
         using var handler = new SocketsHttpHandler { UseProxy = false };
         using var client = new HttpClient(handler) { DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
-        var response = await client.GetAsync($"http://127.0.0.1:{port}/", testContext.CancellationToken);
+        HttpResponseMessage response = await client.GetAsync($"http://127.0.0.1:{port}/", testContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         Assert.AreEqual("h2c", await response.Content.ReadAsStringAsync(testContext.CancellationToken));
         Assert.AreEqual(HttpVersion.Version20, response.Version);
@@ -34,8 +34,8 @@ public sealed class Http2Tests(TestContext testContext)
     [DataRow(true)]
     public async Task XrayForwardingAcceptsBothVersionsAfterProxyHeader(bool binary)
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { http2 on;
                 server { listen 127.0.0.1:{{port}} proxy_protocol;
                     set_real_ip_from 127.0.0.1; real_ip_header proxy_protocol;
@@ -57,14 +57,16 @@ public sealed class Http2Tests(TestContext testContext)
                 await stream.WriteAsync(prefix, token);
                 return stream;
             },
-        }) { Timeout = TimeSpan.FromSeconds(10) };
-        foreach (var version in new[] { HttpVersion.Version20, HttpVersion.Version11 })
+        })
+        { Timeout = TimeSpan.FromSeconds(10) };
+        foreach (Version? version in new[] { HttpVersion.Version20, HttpVersion.Version11 })
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"http://localhost:{port}/")
             {
-                Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Version = version,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
-            using var response = await client.SendAsync(request, testContext.CancellationToken);
+            using HttpResponseMessage response = await client.SendAsync(request, testContext.CancellationToken);
             Assert.AreEqual(version, response.Version);
             Assert.AreEqual(version.Major == 2 ? "192.0.2.1|h2c" : "192.0.2.1|", await response.Content.ReadAsStringAsync(testContext.CancellationToken));
         }
@@ -73,29 +75,29 @@ public sealed class Http2Tests(TestContext testContext)
     [TestMethod]
     public async Task ForwardedHttpsSchemeSurvivesFragmentedPreface()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { server { listen 127.0.0.1:{{port}} proxy_protocol; http2 on;
                 location / { return 200 "forwarded-$http2"; }
             } }
             """);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        var token = timeout.Token;
+        CancellationToken token = timeout.Token;
         using var client = new System.Net.Sockets.TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, token);
-        using var stream = client.GetStream();
+        using System.Net.Sockets.NetworkStream stream = client.GetStream();
         await stream.WriteAsync("PROXY TCP4 192.0.2.1 127.0.0.1 258 443\r\nPRI *"u8.ToArray(), token);
         await Task.Delay(30, token);
         // SETTINGS, then HPACK GET / with :scheme=https as sent before TLS termination.
         byte[] frames = [.. " HTTP/2.0\r\n\r\nSM\r\n\r\n"u8, 0,0,0,4,0,0,0,0,0,
             0,0,14,1,5,0,0,0,1, 0x82,0x84,0x87,0x01,9,.. "localhost"u8];
         await stream.WriteAsync(frames, token);
-        var header = new byte[9];
+        byte[] header = new byte[9];
         while (true)
         {
             await stream.ReadExactlyAsync(header, token);
-            var payload = new byte[(header[0] << 16) | (header[1] << 8) | header[2]];
+            byte[] payload = new byte[(header[0] << 16) | (header[1] << 8) | header[2]];
             await stream.ReadExactlyAsync(payload, token);
             if (header[3] == 0)
             {
@@ -112,8 +114,8 @@ public sealed class Http2Tests(TestContext testContext)
         {
             Assert.Inconclusive("QUIC is unavailable");
         }
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { server {
                 listen 127.0.0.1:{{port}} ssl;
                 listen 127.0.0.1:{{port}} quic;
@@ -126,14 +128,16 @@ public sealed class Http2Tests(TestContext testContext)
         {
             UseProxy = false,
             SslOptions = new() { RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.Subject == "CN=localhost" },
-        }) { Timeout = TimeSpan.FromSeconds(10) };
-        foreach (var version in new[] { HttpVersion.Version30, HttpVersion.Version20 })
+        })
+        { Timeout = TimeSpan.FromSeconds(10) };
+        foreach (Version? version in new[] { HttpVersion.Version30, HttpVersion.Version20 })
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{port}/")
             {
-                Version = version, VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Version = version,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
-            using var response = await client.SendAsync(request, testContext.CancellationToken);
+            using HttpResponseMessage response = await client.SendAsync(request, testContext.CancellationToken);
             Assert.AreEqual(version, response.Version);
             Assert.AreEqual($"HTTP/{version.Major}", await response.Content.ReadAsStringAsync(testContext.CancellationToken));
         }
@@ -143,7 +147,7 @@ public sealed class Http2Tests(TestContext testContext)
     public void RejectsHttp3WithoutTlsAtCompileTime()
     {
         using var dir = new TempDir();
-        var ex = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() => TestConfig.Compile("events {} http { server { listen 127.0.0.1:8443 quic; } }", dir));
+        ConfigException ex = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() => TestConfig.Compile("events {} http { server { listen 127.0.0.1:8443 quic; } }", dir));
         Assert.Contains("ssl_certificate", ex.Message, StringComparison.Ordinal);
     }
 }

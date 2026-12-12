@@ -17,7 +17,7 @@ internal sealed class Scope(ConfigBlock block, Scope? parent)
 
     public Directive? Get(string name)
     {
-        for (var s = this; s is not null; s = s.Parent)
+        for (Scope? s = this; s is not null; s = s.Parent)
         {
             if (s.Block.Last(name) is { } d)
             {
@@ -31,7 +31,7 @@ internal sealed class Scope(ConfigBlock block, Scope? parent)
     /// <summary>All occurrences of any of <paramref name="names"/> at the nearest level that has at least one, in source order.</summary>
     public IReadOnlyList<Directive> GetAll(params string[] names)
     {
-        for (var s = this; s is not null; s = s.Parent)
+        for (Scope? s = this; s is not null; s = s.Parent)
         {
             var list = s.Block.Directives.Where(d => names.Contains(d.Name)).ToList();
             if (list.Count > 0)

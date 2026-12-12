@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -16,11 +17,11 @@ public sealed class ProxyBufferingTests(TestContext testContext)
     [DataRow("on", true, true)]
     public async Task ProxyResponseBuffering(string mode, bool events, bool streams)
     {
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
-        await using var app = builder.Build();
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
+        await using WebApplication app = builder.Build();
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Run(async ctx =>
@@ -33,21 +34,21 @@ public sealed class ProxyBufferingTests(TestContext testContext)
             await ctx.Response.WriteAsync("last", ctx.RequestAborted);
         });
         await app.StartAsync(Token);
-        await using var server = await RunningServer.StartAsync($$"""
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { proxy_buffering {{mode}}; server { listen 127.0.0.1:{{front}};
                 location / { proxy_pass http://127.0.0.1:{{back}}; }
             } }
             """);
-        using var client = RunningServer.Client(front);
-        var pending = client.GetAsync("/", HttpCompletionOption.ResponseHeadersRead, Token);
+        using HttpClient client = RunningServer.Client(front);
+        Task<HttpResponseMessage> pending = client.GetAsync("/", HttpCompletionOption.ResponseHeadersRead, Token);
         try
         {
             await sent.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
             if (streams)
             {
-                var first = new byte[5];
-                var response = await pending.WaitAsync(TimeSpan.FromSeconds(5), Token);
-                var stream = await response.Content.ReadAsStreamAsync(Token);
+                byte[] first = new byte[5];
+                HttpResponseMessage response = await pending.WaitAsync(TimeSpan.FromSeconds(5), Token);
+                Stream stream = await response.Content.ReadAsStreamAsync(Token);
                 await stream.ReadExactlyAsync(first, Token);
                 CollectionAssert.AreEqual("first"u8.ToArray(), first);
             }
@@ -59,10 +60,10 @@ public sealed class ProxyBufferingTests(TestContext testContext)
         }
         finally
         {
-            resume.TrySetResult();
+            _ = resume.TrySetResult();
         }
 
-        using var result = await pending;
+        using HttpResponseMessage result = await pending;
         using var reader = new StreamReader(await result.Content.ReadAsStreamAsync(Token));
         Assert.AreEqual(streams ? "last" : "firstlast", await reader.ReadToEndAsync(Token));
     }
@@ -73,29 +74,29 @@ public sealed class ProxyBufferingTests(TestContext testContext)
     [DataRow("off", "1.0", false)]
     public async Task ProxyChunkedUpload(string mode, string version, bool streams)
     {
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
-        await using var app = builder.Build();
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
+        await using WebApplication app = builder.Build();
         var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Run(async ctx =>
         {
-            var data = new byte[6];
+            byte[] data = new byte[6];
             await ctx.Request.Body.ReadExactlyAsync(data.AsMemory(0, 3), ctx.RequestAborted);
-            seen.TrySetResult();
+            _ = seen.TrySetResult();
             await ctx.Request.Body.ReadExactlyAsync(data.AsMemory(3), ctx.RequestAborted);
             await ctx.Response.Body.WriteAsync(data, ctx.RequestAborted);
         });
         await app.StartAsync(Token);
-        await using var server = await RunningServer.StartAsync($$"""
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { server { listen 127.0.0.1:{{front}};
                 location / { proxy_pass http://127.0.0.1:{{back}}; proxy_http_version {{version}}; proxy_request_buffering {{mode}}; }
             } }
             """);
         using var client = new System.Net.Sockets.TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, front, Token);
-        var socket = client.GetStream();
+        NetworkStream socket = client.GetStream();
         await socket.WriteAsync("POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"u8.ToArray(), Token);
         if (streams)
         {
@@ -115,11 +116,11 @@ public sealed class ProxyBufferingTests(TestContext testContext)
     [TestMethod]
     public async Task ProxySpillAndTimeoutBeforeCommit()
     {
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
-        await using var app = builder.Build();
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
+        await using WebApplication app = builder.Build();
         app.Run(async ctx =>
         {
             if (ctx.Request.Path == "/stall")
@@ -132,19 +133,19 @@ public sealed class ProxyBufferingTests(TestContext testContext)
             await ctx.Request.Body.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
         });
         await app.StartAsync(Token);
-        await using var server = await RunningServer.StartAsync($$"""
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { client_max_body_size 3m; server { listen 127.0.0.1:{{front}};
                 location / { proxy_pass http://127.0.0.1:{{back}}; }
                 location /stall { proxy_read_timeout 300ms; proxy_pass http://127.0.0.1:{{back}}; }
             } }
             """);
-        using var client = RunningServer.Client(front);
-        var bytes = new byte[1_100_123];
+        using HttpClient client = RunningServer.Client(front);
+        byte[] bytes = new byte[1_100_123];
         Random.Shared.NextBytes(bytes);
         using var body = new ByteArrayContent(bytes);
-        using var result = await client.PostAsync("/", body, Token);
+        using HttpResponseMessage result = await client.PostAsync("/", body, Token);
         CollectionAssert.AreEqual(bytes, await result.Content.ReadAsByteArrayAsync(Token));
-        using var stalled = await client.GetAsync("/stall", Token);
+        using HttpResponseMessage stalled = await client.GetAsync("/stall", Token);
         Assert.AreEqual(HttpStatusCode.GatewayTimeout, stalled.StatusCode);
     }
 }

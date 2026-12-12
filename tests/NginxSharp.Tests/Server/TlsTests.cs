@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using NginxSharp.Configuration;
 
 namespace NginxSharp.Tests.Server;
 
@@ -14,16 +15,16 @@ public sealed class TlsTests(TestContext testContext)
         var san = new SubjectAlternativeNameBuilder();
         san.AddDnsName(host);
         request.CertificateExtensions.Add(san.Build());
-        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
-        dir.Write($"conf/{name}.crt", cert.ExportCertificatePem());
-        dir.Write($"conf/{name}.key", key.ExportPkcs8PrivateKeyPem());
+        using X509Certificate2 cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        _ = dir.Write($"conf/{name}.crt", cert.ExportCertificatePem());
+        _ = dir.Write($"conf/{name}.key", key.ExportPkcs8PrivateKeyPem());
     }
 
     [TestMethod]
     public async Task TerminatesTlsAndSelectsCertificateBySni()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 access_log off;
@@ -72,15 +73,15 @@ public sealed class TlsTests(TestContext testContext)
                 },
             };
             using var client = new HttpClient(handler);
-            var body = await client.GetStringAsync($"https://{host}:{port}/", testContext.CancellationToken);
+            string body = await client.GetStringAsync($"https://{host}:{port}/", testContext.CancellationToken);
             return (body, subject!);
         }
 
-        var a = await FetchAsync("a.test");
-        Assert.AreEqual("a https a.test", a.Body);
-        Assert.AreEqual("CN=a.test", a.Subject);
+        (string? Body, string? Subject) = await FetchAsync("a.test");
+        Assert.AreEqual("a https a.test", Body);
+        Assert.AreEqual("CN=a.test", Subject);
 
-        var b = await FetchAsync("b.test");
+        (string Body, string Subject) b = await FetchAsync("b.test");
         Assert.AreEqual("b on", b.Body);
         Assert.AreEqual("CN=b.test", b.Subject);
     }
@@ -89,7 +90,7 @@ public sealed class TlsTests(TestContext testContext)
     public void MissingCertificateIsAConfigError()
     {
         using var dir = new TempDir();
-        var ex = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() =>
+        ConfigException ex = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() =>
             TestConfig.Compile("events {} http { server { listen 8443 ssl; } }", dir));
         Assert.Contains("no \"ssl_certificate\" is defined", ex.Message, StringComparison.Ordinal);
     }

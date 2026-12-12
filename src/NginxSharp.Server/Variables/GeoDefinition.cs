@@ -29,7 +29,7 @@ internal sealed class GeoDefinition
         }
 
         // Includes have already been expanded in place by ConfigLoader.
-        foreach (var entry in geo.Block!.Directives)
+        foreach (Directive entry in geo.Block!.Directives)
         {
             if (entry.IsBlock || entry.Args.Count != 1)
             {
@@ -42,10 +42,10 @@ internal sealed class GeoDefinition
                 continue;
             }
 
-            var network = IpLiteral.Network(entry.Name, entry);
-            var node = Root(network.BaseAddress);
-            var bytes = network.BaseAddress.GetAddressBytes();
-            for (var i = 0; i < network.PrefixLength; i++)
+            IPNetwork network = IpLiteral.Network(entry.Name, entry);
+            Node node = Root(network.BaseAddress);
+            byte[] bytes = network.BaseAddress.GetAddressBytes();
+            for (int i = 0; i < network.PrefixLength; i++)
             {
                 node = (bytes[i / 8] & (128 >> (i % 8))) == 0 ? node.Zero ??= new() : node.One ??= new();
             }
@@ -56,22 +56,22 @@ internal sealed class GeoDefinition
 
     public string Evaluate(RequestContext ctx)
     {
-        var address = ctx.RemoteAddress;
+        IPAddress address = ctx.RemoteAddress;
         if (_source is not null)
         {
-            var text = _source(ctx);
-            address = IPAddress.TryParse(text, out var ip) && IpLiteral.ValidAddress(text, ip) ? ip : IPAddress.Broadcast;
+            string? text = _source(ctx);
+            address = IPAddress.TryParse(text, out IPAddress? ip) && IpLiteral.ValidAddress(text, ip) ? ip : IPAddress.Broadcast;
             if (address.IsIPv4MappedToIPv6)
             {
                 address = address.MapToIPv4();
             }
         }
 
-        var node = Root(address);
-        var value = node.Value ?? _default;
+        Node? node = Root(address);
+        string value = node.Value ?? _default;
         Span<byte> bytes = stackalloc byte[16];
-        address.TryWriteBytes(bytes, out var count);
-        for (var i = 0; i < count * 8; i++)
+        _ = address.TryWriteBytes(bytes, out int count);
+        for (int i = 0; i < count * 8; i++)
         {
             node = (bytes[i / 8] & (128 >> (i % 8))) == 0 ? node.Zero : node.One;
             if (node is null)

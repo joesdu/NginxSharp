@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Primitives;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Modules;
 
@@ -19,9 +21,9 @@ public sealed class RequestContext
         StartTimestamp = Stopwatch.GetTimestamp();
         StartTime = DateTimeOffset.Now;
         RequestNumber = Interlocked.Increment(ref s_requestCounter);
-        var raw = http.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        string? raw = http.Features.Get<IHttpRequestFeature>()?.RawTarget;
         RequestUri = string.IsNullOrEmpty(raw) ? http.Request.Path.ToUriComponent() + http.Request.QueryString.ToUriComponent() : raw;
-        var q = RequestUri.IndexOf('?', StringComparison.Ordinal);
+        int q = RequestUri.IndexOf('?', StringComparison.Ordinal);
         Args = q >= 0 ? RequestUri[(q + 1)..] : null;
         Uri = UriNormalizer.Normalize(q >= 0 ? RequestUri[..q] : RequestUri, mergeSlashes: true) ?? "";
         UriValid = Uri.Length > 0;
@@ -129,20 +131,20 @@ public sealed class RequestContext
 
     public string? GetVariable(string name) => Variables?.GetValueOrDefault(name);
 
-    public void SetVariable(string name, string value) => (Variables ??= new(StringComparer.Ordinal))[name] = value;
+    public void SetVariable(string name, string value) => (Variables ??= [with(StringComparer.Ordinal)])[name] = value;
 
     /// <summary>Stores <c>$0..$9</c> and named captures (as variables) of a successful match.</summary>
     public void SetCaptures(Util.PcreRegex regex, System.Text.RegularExpressions.Match match)
     {
-        var groups = match.Groups;
-        var captures = new string?[Math.Min(groups.Count, 10)];
-        for (var i = 0; i < captures.Length; i++)
+        GroupCollection groups = match.Groups;
+        string?[] captures = new string?[Math.Min(groups.Count, 10)];
+        for (int i = 0; i < captures.Length; i++)
         {
             captures[i] = groups[i].Success ? groups[i].Value : null;
         }
 
         Captures = captures;
-        for (var i = 1; i < groups.Count && i < regex.GroupNames.Count; i++)
+        for (int i = 1; i < groups.Count && i < regex.GroupNames.Count; i++)
         {
             if (regex.GroupNames[i] is { } name)
             {
@@ -153,7 +155,7 @@ public sealed class RequestContext
 
     public string? Header(string name)
     {
-        var v = Http.Request.Headers[name];
+        StringValues v = Http.Request.Headers[name];
         return v.Count == 0 ? null : v.Count == 1 ? v[0] : string.Join(", ", (IEnumerable<string?>)v);
     }
 
@@ -167,12 +169,11 @@ public sealed class RequestContext
                 return field.Length == 0 ? null : field;
             }
 
-            var host = Http.Request.Host.Host;
+            string host = Http.Request.Host.Host;
             field = string.IsNullOrEmpty(host) ? "" : host.TrimEnd('.').ToLowerInvariant();
             return field.Length == 0 ? null : field;
         }
     }
 
-    private static IPAddress? Normalize(IPAddress? address) =>
-        address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address;
+    private static IPAddress? Normalize(IPAddress? address) => address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address;
 }

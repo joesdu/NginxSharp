@@ -22,8 +22,8 @@ public static class NginxValues
             'g' => 1024L * 1024 * 1024,
             _ => 1,
         };
-        var digits = multiplier == 1 ? value : value[..^1];
-        if (!long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var n))
+        string digits = multiplier == 1 ? value : value[..^1];
+        if (!long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long n))
         {
             return false;
         }
@@ -32,24 +32,23 @@ public static class NginxValues
         return true;
     }
 
-    public static long ParseSize(Directive d, int arg = 0) =>
-        TryParseSize(d.Args[arg], out var v) ? v : throw new ConfigException($"\"{d.Name}\" directive invalid value", d);
+    public static long ParseSize(Directive d, int arg = 0) => TryParseSize(d.Args[arg], out long v) ? v : throw new ConfigException($"\"{d.Name}\" directive invalid value", d);
 
     /// <summary>Parses nginx time values such as <c>30</c>, <c>500ms</c>, <c>1h 30m</c>, <c>1d</c>. A bare number means seconds.</summary>
     public static bool TryParseTime(string value, out TimeSpan time)
     {
         time = TimeSpan.Zero;
-        var s = value.Replace(" ", "", StringComparison.Ordinal);
+        string s = value.Replace(" ", "", StringComparison.Ordinal);
         if (s.Length == 0)
         {
             return false;
         }
 
-        var i = 0;
-        var total = 0.0;
+        int i = 0;
+        double total = 0.0;
         while (i < s.Length)
         {
-            var start = i;
+            int start = i;
             while (i < s.Length && char.IsAsciiDigit(s[i]))
             {
                 i++;
@@ -60,14 +59,14 @@ public static class NginxValues
                 return false;
             }
 
-            var n = double.Parse(s.AsSpan(start, i - start), CultureInfo.InvariantCulture);
-            var unitStart = i;
+            double n = double.Parse(s.AsSpan(start, i - start), CultureInfo.InvariantCulture);
+            int unitStart = i;
             while (i < s.Length && char.IsAsciiLetter(s[i]))
             {
                 i++;
             }
 
-            var unit = s[unitStart..i];
+            string unit = s[unitStart..i];
             double? factor = unit switch
             {
                 "" or "s" => 1,
@@ -92,14 +91,14 @@ public static class NginxValues
         return true;
     }
 
-    public static TimeSpan ParseTime(Directive d, int arg = 0) =>
-        TryParseTime(d.Args[arg], out var v) ? v : throw new ConfigException($"\"{d.Name}\" directive invalid value", d);
+    public static TimeSpan ParseTime(Directive d, int arg = 0) => TryParseTime(d.Args[arg], out TimeSpan v) ? v : throw new ConfigException($"\"{d.Name}\" directive invalid value", d);
 
-    public static int ParseInt(Directive d, int arg = 0) =>
-        int.TryParse(d.Args[arg], NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : throw ConfigException.InvalidValue(d, d.Args[arg]);
+    public static int ParseInt(Directive d, int arg = 0) => int.TryParse(d.Args[arg], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : throw ConfigException.InvalidValue(d, d.Args[arg]);
 
-    public static int ParseStatus(Directive d, string value) =>
-        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v is >= 100 and <= 999
+    public static int ParseStatus(Directive d, string value)
+    {
+        return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int v) && v is >= 100 and <= 999
             ? v
             : throw ConfigException.InvalidValue(d, value);
+    }
 }

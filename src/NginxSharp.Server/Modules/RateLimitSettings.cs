@@ -10,7 +10,7 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
 {
     private sealed record Entry(string Key, long Time, long Debt);
 
-    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = [with(StringComparer.Ordinal)];
     private readonly LinkedList<Entry> _lru = new();
     private long _used;
 
@@ -28,11 +28,11 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
             return -1;
         }
 
-        if (_entries.TryGetValue(value, out var node))
+        if (_entries.TryGetValue(value, out LinkedListNode<Entry>? node))
         {
-            var entry = node.Value;
-            var elapsed = now - entry.Time;
-            var total = entry.Debt + period;
+            Entry entry = node.Value;
+            long elapsed = now - entry.Time;
+            long total = entry.Debt + period;
             debt = elapsed > total / rate ? 0 : total - elapsed * rate;
         }
 
@@ -49,7 +49,7 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
 
     public void Commit(string value, long now, long debt)
     {
-        if (_entries.TryGetValue(value, out var node))
+        if (_entries.TryGetValue(value, out LinkedListNode<Entry>? node))
         {
             _lru.Remove(node);
             node.Value = new Entry(value, now, debt);
@@ -57,10 +57,10 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
             return;
         }
 
-        var cost = Cost(value);
+        long cost = Cost(value);
         while (_used > size - cost && _lru.Last is { Value: var oldest })
         {
-            _entries.Remove(oldest.Key);
+            _ = _entries.Remove(oldest.Key);
             _lru.RemoveLast();
             _used -= Cost(oldest.Key);
         }
@@ -78,10 +78,10 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
 
     public async ValueTask<bool> AllowAsync(RequestContext ctx)
     {
-        var keys = new string[rules.Length];
-        for (var i = 0; i < rules.Length; i++)
+        string[] keys = new string[rules.Length];
+        for (int i = 0; i < rules.Length; i++)
         {
-            var key = rules[i].Zone.Key.Evaluate(ctx);
+            string key = rules[i].Zone.Key.Evaluate(ctx);
             if (key.Length > ushort.MaxValue)
             {
                 ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, "limit_req key is more than 65535 characters", ctx);
@@ -91,7 +91,7 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
             keys[i] = key;
         }
 
-        var (zone, wait) = Reserve(keys);
+        (RateZone? zone, long wait) = Reserve(keys);
         if (zone is null)
         {
             return true;
@@ -103,8 +103,8 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
             return true;
         }
 
-        var rejected = wait < 0;
-        var severity = rejected || level == DiagnosticLevel.Info
+        bool rejected = wait < 0;
+        DiagnosticLevel severity = rejected || level == DiagnosticLevel.Info
             ? level
             : level switch
             {
@@ -112,7 +112,7 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
                 DiagnosticLevel.Warn => DiagnosticLevel.Notice,
                 _ => DiagnosticLevel.Info,
             };
-        var action = rejected ? "limiting requests" : "delaying request";
+        string action = rejected ? "limiting requests" : "delaying request";
         ctx.Config.ErrorLog.Log(severity, $"{action}{(dryRun ? ", dry run" : "")} by zone \"{zone.Name}\"", ctx);
         if (rejected)
         {
@@ -123,7 +123,7 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
         ctx.LimitReqStatus = dryRun ? "DELAYED_DRY_RUN" : "DELAYED";
         while (!dryRun && wait > 0)
         {
-            var chunk = (int)Math.Min(wait, int.MaxValue);
+            int chunk = (int)Math.Min(wait, int.MaxValue);
             await Task.Delay(chunk, ctx.Http.RequestAborted);
             wait -= chunk;
         }
@@ -134,8 +134,8 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
     // Lock in stable order across locations. A rejection must not debit any other zone.
     internal (RateZone? Zone, long Wait) Reserve(string[] keys, long? timestamp = null)
     {
-        var debts = new long[rules.Length];
-        var held = 0;
+        long[] debts = new long[rules.Length];
+        int held = 0;
         try
         {
             for (; held < _lockOrder.Length; held++)
@@ -143,18 +143,18 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
                 _lockOrder[held].Gate.Enter();
             }
 
-            var now = timestamp ?? Environment.TickCount64;
+            long now = timestamp ?? Environment.TickCount64;
             RateZone? limiting = null;
             long wait = 0;
-            for (var i = 0; i < rules.Length; i++)
+            for (int i = 0; i < rules.Length; i++)
             {
                 if (keys[i].Length == 0)
                 {
                     continue;
                 }
 
-                var zone = rules[i].Zone;
-                var delay = zone.Probe(keys[i], now, rules[i], out debts[i]);
+                RateZone zone = rules[i].Zone;
+                long delay = zone.Probe(keys[i], now, rules[i], out debts[i]);
                 if (delay < 0)
                 {
                     return (zone, -1);
@@ -167,7 +167,7 @@ internal sealed class RateLimitSettings(RateRule[] rules, int status, bool dryRu
                 }
             }
 
-            for (var i = 0; i < rules.Length; i++)
+            for (int i = 0; i < rules.Length; i++)
             {
                 if (keys[i].Length != 0)
                 {

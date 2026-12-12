@@ -7,19 +7,19 @@ using NginxSharp.Server.Modules.Access;
 using NginxSharp.Server.Modules.Proxy;
 using NginxSharp.Server.Modules.Rewrite;
 using NginxSharp.Server.Modules.StaticFiles;
+using NginxSharp.Server.Routing;
+using NginxSharp.Server.Variables;
 
 namespace NginxSharp.Server.Pipeline;
 
 /// <summary>Holds the active configuration generation; swapped atomically on reload.</summary>
 public sealed class ConfigHolder(RuntimeConfig initial)
 {
-    private RuntimeConfig _current = initial;
-
     public RuntimeConfig Current
     {
-        get => Volatile.Read(ref _current);
-        set => Volatile.Write(ref _current, value);
-    }
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
+    } = initial;
 }
 
 /// <summary>Runs the nginx phase engine for every request accepted by Kestrel.</summary>
@@ -29,7 +29,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
     public async Task HandleAsync(HttpContext http)
     {
-        var config = holder.Current;
+        RuntimeConfig config = holder.Current;
         var ctx = new RequestContext(http, config) { Method = http.Request.Method };
         var body = new ResponseBodyStream(http.Response.Body, ctx);
         http.Response.Body = body;
@@ -42,15 +42,15 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
         try
         {
-            var group = http.Connection.LocalIpAddress is null
+            ListenGroup? group = http.Connection.LocalIpAddress is null
                 ? config.Http?.ListenGroups.FirstOrDefault(g => g.Listen.UnixPath is not null)
                 : config.Http?.FindGroup(ctx.LocalAddress, http.Connection.LocalPort, null, HttpProtocol.IsHttp3(http.Request.Protocol));
             // AllowAlternateSchemes is server-wide. Only a PROXY h2c listener may
             // receive the original HTTPS :scheme; never infer TLS on this hop.
             if (HttpProtocol.IsHttp2(http.Request.Protocol))
             {
-                var tls = http.Features.Get<Microsoft.AspNetCore.Http.Features.ITlsConnectionFeature>() is not null;
-                var expected = tls ? "https" : "http";
+                bool tls = http.Features.Get<Microsoft.AspNetCore.Http.Features.ITlsConnectionFeature>() is not null;
+                string expected = tls ? "https" : "http";
                 if (http.Request.Scheme != expected)
                 {
                     if (tls || group?.Listen.ProxyProtocol != true || http.Request.Scheme != "https")
@@ -68,7 +68,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                 return;
             }
 
-            var (server, match, regex) = group.Find(ctx.RequestHost);
+            (ServerConfig? server, System.Text.RegularExpressions.Match? match, Util.PcreRegex? regex) = group.Find(ctx.RequestHost);
             ctx.Server = server;
             ctx.Location = server.DefaultLocation;
             ctx.Location.RealIp?.Apply(ctx);
@@ -144,7 +144,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                     break;
 
                 case Finish finish:
-                    var next = TryErrorPage(ctx, finish.StatusCode);
+                    PhaseResult? next = TryErrorPage(ctx, finish.StatusCode);
                     if (next is null)
                     {
                         await SendSpecialAsync(ctx, finish.StatusCode);
@@ -199,7 +199,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
     {
         if (!ctx.Server.Rewrite.IsEmpty)
         {
-            var outcome = RewriteEngine.Run(ctx, ctx.Server.Rewrite);
+            RewriteOutcome outcome = RewriteEngine.Run(ctx, ctx.Server.Rewrite);
             if (outcome.Action == RewriteAction.Respond)
             {
                 return await RespondAsync(ctx, outcome);
@@ -215,8 +215,8 @@ public sealed class RequestDispatcher(ConfigHolder holder)
         {
             if (find)
             {
-                var tree = ctx.Server.Locations;
-                var match = tree.Find(ctx.Uri);
+                LocationTree tree = ctx.Server.Locations;
+                LocationMatch match = tree.Find(ctx.Uri);
                 if (match.Location?.Kind != LocationKind.Exact && tree.NeedsAutoRedirect(ctx.Uri))
                 {
                     ctx.Response.Headers.Location = StaticFileHandler.BuildRedirect(ctx, UriNormalizer.Escape(ctx.Uri) + "/" + (string.IsNullOrEmpty(ctx.Args) ? "" : "?" + ctx.Args));
@@ -239,7 +239,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                 return new Finish(StatusCodes.Status404NotFound);
             }
 
-            var limit = ctx.Location.ClientMaxBodySize;
+            long limit = ctx.Location.ClientMaxBodySize;
             if (ctx.Http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeFeature)
             {
                 sizeFeature.MaxRequestBodySize = limit > 0 ? limit : null;
@@ -251,7 +251,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                 return new Finish(StatusCodes.Status413PayloadTooLarge);
             }
 
-            var outcome = RewriteEngine.Run(ctx, ctx.Location.Rewrite);
+            RewriteOutcome outcome = RewriteEngine.Run(ctx, ctx.Location.Rewrite);
             switch (outcome.Action)
             {
                 case RewriteAction.Respond:
@@ -277,7 +277,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return new Finish(limits.Status);
         }
 
-        var access = AccessModule.Check(ctx);
+        int access = AccessModule.Check(ctx);
         if (access != 0)
         {
             return new Finish(access);
@@ -285,7 +285,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
         if (ctx.Location.TryFiles is { } tryFiles)
         {
-            var tf = TryFiles(ctx, tryFiles);
+            PhaseResult tf = TryFiles(ctx, tryFiles);
             if (tf is not Next)
             {
                 return tf;
@@ -299,18 +299,18 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
     private static PhaseResult TryFiles(RequestContext ctx, TryFilesRule rule)
     {
-        foreach (var candidate in rule.Candidates)
+        foreach (ComplexValue candidate in rule.Candidates)
         {
-            var value = candidate.Evaluate(ctx);
-            var q = value.IndexOf('?', StringComparison.Ordinal);
-            var uri = q >= 0 ? value[..q] : value;
+            string value = candidate.Evaluate(ctx);
+            int q = value.IndexOf('?', StringComparison.Ordinal);
+            string uri = q >= 0 ? value[..q] : value;
             if (uri.Length == 0 || StaticFileHandler.IsUnsafePath(uri))
             {
                 continue;
             }
 
-            var path = StaticFileHandler.MapPath(ctx, uri.StartsWith('/') ? uri : "/" + uri);
-            var exists = uri.EndsWith('/') ? Directory.Exists(path) : File.Exists(path);
+            string path = StaticFileHandler.MapPath(ctx, uri.StartsWith('/') ? uri : "/" + uri);
+            bool exists = uri.EndsWith('/') ? Directory.Exists(path) : File.Exists(path);
             if (exists)
             {
                 ctx.Uri = uri.StartsWith('/') ? uri : "/" + uri;
@@ -331,7 +331,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
         if (rule.FallbackNamed is { } name)
         {
-            if (ctx.Server.Named.TryGetValue(name, out var named))
+            if (ctx.Server.Named.TryGetValue(name, out LocationConfig? named))
             {
                 return new NamedRedirect(named);
             }
@@ -340,8 +340,8 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return new Finish(StatusCodes.Status500InternalServerError);
         }
 
-        var fallback = rule.Fallback.Evaluate(ctx);
-        var qi = fallback.IndexOf('?', StringComparison.Ordinal);
+        string fallback = rule.Fallback.Evaluate(ctx);
+        int qi = fallback.IndexOf('?', StringComparison.Ordinal);
         return qi >= 0
             ? new InternalRedirect(fallback[..qi], fallback[(qi + 1)..])
             : new InternalRedirect(fallback, ctx.Args);
@@ -367,8 +367,8 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return new Finish(outcome.Status);
         }
 
-        var text = outcome.Text ?? "";
-        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        string text = outcome.Text ?? "";
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
         ctx.Status = outcome.Status;
         ctx.Response.StatusCode = outcome.Status;
         if (bytes.Length > 0 || outcome.Status is not (204 or 304))
@@ -392,24 +392,24 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return null;
         }
 
-        var loc = ctx.Location;
-        if (!loc.ErrorPages.TryGetValue(status, out var page) || (ctx.InErrorPage && !loc.RecursiveErrorPages))
+        LocationConfig loc = ctx.Location;
+        if (!loc.ErrorPages.TryGetValue(status, out ErrorPage? page) || (ctx.InErrorPage && !loc.RecursiveErrorPages))
         {
             return null;
         }
 
         ctx.InErrorPage = true;
-        var headers = ctx.Response.Headers;
-        headers.Remove("Location");
-        headers.Remove("Content-Type");
-        headers.Remove("Content-Length");
-        headers.Remove("Content-Range");
+        IHeaderDictionary headers = ctx.Response.Headers;
+        _ = headers.Remove("Location");
+        _ = headers.Remove("Content-Type");
+        _ = headers.Remove("Content-Length");
+        _ = headers.Remove("Content-Range");
 
         ctx.OverrideStatus = page.UseResponseStatus ? null : page.OverrideStatus ?? status;
-        var target = page.Uri.Evaluate(ctx);
+        string target = page.Uri.Evaluate(ctx);
         if (target.StartsWith('@'))
         {
-            if (ctx.Server.Named.TryGetValue(target, out var named))
+            if (ctx.Server.Named.TryGetValue(target, out LocationConfig? named))
             {
                 return new NamedRedirect(named);
             }
@@ -421,7 +421,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
         if (RewriteProgram.IsAbsoluteUrl(target) || !target.StartsWith('/'))
         {
             headers.Location = target;
-            var code = page.OverrideStatus is 301 or 302 or 303 or 307 or 308 ? page.OverrideStatus.Value : StatusCodes.Status302Found;
+            int code = page.OverrideStatus is 301 or 302 or 303 or 307 or 308 ? page.OverrideStatus.Value : StatusCodes.Status302Found;
             ctx.OverrideStatus = null;
             return new Finish(code);
         }
@@ -431,7 +431,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             ctx.Method = "GET";
         }
 
-        var q = target.IndexOf('?', StringComparison.Ordinal);
+        int q = target.IndexOf('?', StringComparison.Ordinal);
         return q >= 0 ? new InternalRedirect(target[..q], target[(q + 1)..]) : new InternalRedirect(target, null);
     }
 
@@ -459,7 +459,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
     private static async Task SendSpecialAsync(RequestContext ctx, int status)
     {
-        var response = ctx.Response;
+        HttpResponse response = ctx.Response;
         if (response.HasStarted)
         {
             ctx.Http.Abort();
@@ -473,7 +473,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return;
         }
 
-        var finalStatus = ctx.OverrideStatus is { } o && ctx.InErrorPage ? o : status;
+        int finalStatus = ctx.OverrideStatus is { } o && ctx.InErrorPage ? o : status;
         response.StatusCode = finalStatus;
         ctx.Status = finalStatus;
         if (status is 400 or 413 or 414 or 495 or 496 or 497 or 500 or 501)
@@ -486,7 +486,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return;
         }
 
-        var page = SpecialResponses.Page(finalStatus, ctx.Location?.ServerTokens ?? "on");
+        byte[] page = SpecialResponses.Page(finalStatus, ctx.Location?.ServerTokens ?? "on");
         response.ContentType = "text/html";
         response.ContentLength = page.Length;
         if (ctx.Method != "HEAD")
@@ -497,13 +497,13 @@ public sealed class RequestDispatcher(ConfigHolder holder)
 
     private static void WriteAccessLog(RequestContext ctx)
     {
-        var targets = ctx.Location?.AccessLogs ?? ctx.Server?.DefaultLocation.AccessLogs;
+        AccessLogTarget[]? targets = ctx.Location?.AccessLogs ?? ctx.Server?.DefaultLocation.AccessLogs;
         if (targets is null)
         {
             return;
         }
 
-        foreach (var target in targets)
+        foreach (AccessLogTarget target in targets)
         {
             if (target.Writer is null)
             {

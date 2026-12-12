@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Variables;
 

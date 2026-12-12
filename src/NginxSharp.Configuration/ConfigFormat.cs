@@ -30,9 +30,11 @@ public sealed class NginxConfigFormat : IConfigFormat
 
     public string Name => "nginx";
 
-    public bool CanParse(string path) => Path.GetExtension(path).Equals(".conf", StringComparison.OrdinalIgnoreCase)
+    public bool CanParse(string path)
+    {
+        return Path.GetExtension(path).Equals(".conf", StringComparison.OrdinalIgnoreCase)
         || Path.GetFileName(path).Equals("mime.types", StringComparison.OrdinalIgnoreCase);
+    }
 
-    public ConfigBlock Parse(string content, string fileName) =>
-        new Syntax.Parser(new Syntax.Lexer(content, fileName), null).ParseDocument();
+    public ConfigBlock Parse(string content, string fileName) => new Syntax.Parser(new Syntax.Lexer(content, fileName), null).ParseDocument();
 }

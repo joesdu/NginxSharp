@@ -34,7 +34,7 @@ internal sealed class Lexer(string text, string file)
                 return new Token(TokenKind.Eof, "", false, _line);
             }
 
-            var ch = text[_pos];
+            char ch = text[_pos];
             switch (ch)
             {
                 case '#':
@@ -76,11 +76,11 @@ internal sealed class Lexer(string text, string file)
 
     private Token ReadWord()
     {
-        var line = _line;
+        int line = _line;
         var sb = new StringBuilder();
         while (_pos < text.Length)
         {
-            var c = text[_pos];
+            char c = text[_pos];
             if (c == '\\' && _pos + 1 < text.Length)
             {
                 AppendEscape(sb, text[_pos + 1]);
@@ -90,14 +90,14 @@ internal sealed class Lexer(string text, string file)
 
             if (c == '$' && _pos + 1 < text.Length && text[_pos + 1] == '{')
             {
-                var end = text.IndexOf('}', _pos);
-                var nl = text.IndexOf('\n', _pos);
+                int end = text.IndexOf('}', _pos);
+                int nl = text.IndexOf('\n', _pos);
                 if (end < 0 || (nl >= 0 && nl < end))
                 {
                     throw new ConfigException("unexpected end of variable name", new SourceLocation(file, _line));
                 }
 
-                sb.Append(text, _pos, end - _pos + 1);
+                _ = sb.Append(text, _pos, end - _pos + 1);
                 _pos = end + 1;
                 continue;
             }
@@ -107,7 +107,7 @@ internal sealed class Lexer(string text, string file)
                 break;
             }
 
-            sb.Append(c);
+            _ = sb.Append(c);
             _pos++;
         }
 
@@ -116,7 +116,7 @@ internal sealed class Lexer(string text, string file)
 
     private Token ReadQuoted(char quote)
     {
-        var line = _line;
+        int line = _line;
         var sb = new StringBuilder();
         _pos++;
         while (true)
@@ -126,7 +126,7 @@ internal sealed class Lexer(string text, string file)
                 throw new ConfigException("unexpected end of file, expecting \";\" or \"}\"", new SourceLocation(file, _line));
             }
 
-            var c = text[_pos];
+            char c = text[_pos];
             if (c == '\\' && _pos + 1 < text.Length)
             {
                 AppendEscape(sb, text[_pos + 1]);
@@ -145,7 +145,7 @@ internal sealed class Lexer(string text, string file)
                 _line++;
             }
 
-            sb.Append(c);
+            _ = sb.Append(c);
             _pos++;
         }
 
@@ -159,23 +159,13 @@ internal sealed class Lexer(string text, string file)
 
     private static void AppendEscape(StringBuilder sb, char next)
     {
-        switch (next)
+        _ = next switch
         {
-            case '"' or '\'' or '\\':
-                sb.Append(next);
-                break;
-            case 't':
-                sb.Append('\t');
-                break;
-            case 'r':
-                sb.Append('\r');
-                break;
-            case 'n':
-                sb.Append('\n');
-                break;
-            default:
-                sb.Append('\\').Append(next);
-                break;
-        }
+            '"' or '\'' or '\\' => sb.Append(next),
+            't' => sb.Append('\t'),
+            'r' => sb.Append('\r'),
+            'n' => sb.Append('\n'),
+            _ => sb.Append('\\').Append(next),
+        };
     }
 }

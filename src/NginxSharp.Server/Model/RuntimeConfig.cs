@@ -1,5 +1,7 @@
+using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
+using NginxSharp.Server.Mail;
 using NginxSharp.Server.Routing;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Util;
@@ -31,9 +33,9 @@ public sealed class HttpConfig
     internal ListenGroup? FindGroup(System.Net.IPAddress local, int port, string? unixPath, bool http3)
     {
         ListenGroup? wildcard = null;
-        foreach (var group in ListenGroups)
+        foreach (ListenGroup group in ListenGroups)
         {
-            var l = group.Listen;
+            ListenOptions l = group.Listen;
             if (l.Http3 != http3)
             {
                 continue;
@@ -103,11 +105,14 @@ public sealed class RuntimeConfig : IAsyncDisposable
     {
         await AccessLogs.DisposeAsync();
         Clients.Dispose();
-        foreach (var server in MailServers)
+        foreach (MailSettings server in MailServers)
         {
             if (server.Tls is { } tls)
             {
-                foreach (var certificate in tls.Certificates) certificate.Dispose();
+                foreach (X509Certificate2 certificate in tls.Certificates)
+                {
+                    certificate.Dispose();
+                }
             }
         }
         if (!ReferenceEquals(ErrorLog, ErrorLog.Console))

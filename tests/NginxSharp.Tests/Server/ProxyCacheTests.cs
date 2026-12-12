@@ -19,7 +19,7 @@ public sealed class ProxyCacheTests(TestContext testContext)
     public void RejectsUnsupportedCacheSettings(string directives)
     {
         using var dir = new TempDir();
-        Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directives} server {{ listen 8080; }} }}", dir));
+        _ = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directives} server {{ listen 8080; }} }}", dir));
     }
 
     [TestMethod]
@@ -41,10 +41,10 @@ public sealed class ProxyCacheTests(TestContext testContext)
     [TestMethod]
     public async Task CachesCompletePublicGetsOnlyAndReappliesResponseFilters()
     {
-        var token = testContext.CancellationToken;
-        var front = TestConfig.FreePort();
-        var back = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        CancellationToken token = testContext.CancellationToken;
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 access_log off;
@@ -73,29 +73,29 @@ public sealed class ProxyCacheTests(TestContext testContext)
                 }
             }
             """);
-        using var client = RunningServer.Client(front);
-        using var first = await client.GetAsync("/asset", token);
-        var body = await first.Content.ReadAsStringAsync(token);
+        using HttpClient client = RunningServer.Client(front);
+        using HttpResponseMessage first = await client.GetAsync("/asset", token);
+        string body = await first.Content.ReadAsStringAsync(token);
         Assert.AreEqual("MISS", Assert.ContainsSingle(first.Headers.GetValues("X-Cache")));
-        using var hit = await client.GetAsync("/asset", token);
+        using HttpResponseMessage hit = await client.GetAsync("/asset", token);
         Assert.AreEqual(body, await hit.Content.ReadAsStringAsync(token));
         Assert.AreEqual("HIT", Assert.ContainsSingle(hit.Headers.GetValues("X-Cache")));
         Assert.AreNotEqual(Assert.ContainsSingle(first.Headers.GetValues("X-Id")), Assert.ContainsSingle(hit.Headers.GetValues("X-Id")));
         Assert.AreNotEqual(body, await client.GetStringAsync("/asset?v=2", token));
-        foreach (var path in (string[])["/off", "/stream", "/key", "/asset?skip=1", "/private", "/vary", "/cookie", "/no"])
+        foreach (string path in (string[])["/off", "/stream", "/key", "/asset?skip=1", "/private", "/vary", "/cookie", "/no"])
         {
             Assert.AreNotEqual(await client.GetStringAsync(path, token), await client.GetStringAsync(path, token));
         }
 
-        foreach (var header in (string[])["Cookie", "Authorization", "Range", "If-None-Match", "Cache-Control"])
+        foreach (string header in (string[])["Cookie", "Authorization", "Range", "If-None-Match", "Cache-Control"])
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, "/asset");
-            request.Headers.TryAddWithoutValidation(header, "test");
-            using var response = await client.SendAsync(request, token);
+            _ = request.Headers.TryAddWithoutValidation(header, "test");
+            using HttpResponseMessage response = await client.SendAsync(request, token);
             Assert.AreEqual("BYPASS", Assert.ContainsSingle(response.Headers.GetValues("X-Cache")));
         }
 
-        using var post = await client.PostAsync("/asset", null, token);
+        using HttpResponseMessage post = await client.PostAsync("/asset", null, token);
         Assert.AreEqual("BYPASS", Assert.ContainsSingle(post.Headers.GetValues("X-Cache")));
     }
 }

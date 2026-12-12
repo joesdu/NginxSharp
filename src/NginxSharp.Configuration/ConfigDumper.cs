@@ -8,16 +8,16 @@ public static class ConfigDumper
     public static string Dump(ConfigDocument document)
     {
         var sb = new StringBuilder();
-        foreach (var file in document.Files)
+        foreach (ConfigSourceFile file in document.Files)
         {
-            sb.Append("# configuration file ").Append(file.Path).AppendLine(":");
-            sb.Append(file.Content);
+            _ = sb.Append("# configuration file ").Append(file.Path).AppendLine(":");
+            _ = sb.Append(file.Content);
             if (!file.Content.EndsWith('\n'))
             {
-                sb.AppendLine();
+                _ = sb.AppendLine();
             }
 
-            sb.AppendLine();
+            _ = sb.AppendLine();
         }
 
         return sb.ToString();

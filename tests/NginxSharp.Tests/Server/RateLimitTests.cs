@@ -8,17 +8,16 @@ namespace NginxSharp.Tests.Server;
 [TestClass]
 public sealed class RateLimitTests(TestContext testContext)
 {
-    private static RateZone Zone(string name, int rate = 1, long size = 32768) =>
-        new(name, ComplexValue.Parse("$binary_remote_addr", new VariableRegistry()), size, rate, 1000);
+    private static RateZone Zone(string name, int rate = 1, long size = 32768) => new(name, ComplexValue.Parse("$binary_remote_addr", new VariableRegistry()), size, rate, 1000);
 
     private static RateLimitSettings Limits(params RateRule[] rules) => new(rules, 503, false, DiagnosticLevel.Error);
 
     [TestMethod]
     public void BurstDrainsAndRejectedRequestsDoNotConsumeOtherZones()
     {
-        var slow = Zone("slow");
-        var fast = Zone("fast", 2);
-        var limits = Limits(new RateRule(fast, 3, 0), new RateRule(slow, 2, 1));
+        RateZone slow = Zone("slow");
+        RateZone fast = Zone("fast", 2);
+        RateLimitSettings limits = Limits(new RateRule(fast, 3, 0), new RateRule(slow, 2, 1));
         Assert.AreEqual(0, limits.Reserve(["a", "b"], 0).Wait);
         Assert.AreEqual(500, limits.Reserve(["a", "b"], 0).Wait);
         Assert.AreEqual(900, limits.Reserve(["a", "b"], 100).Wait);
@@ -30,13 +29,13 @@ public sealed class RateLimitTests(TestContext testContext)
     [TestMethod]
     public void ConcurrentBurstIsBoundedAndLeastRecentlyUsedKeysAreEvicted()
     {
-        var limits = Limits(new RateRule(Zone("small", size: 260), 2, int.MaxValue));
-        var passed = 0;
-        Parallel.For(0, 100, _ =>
+        RateLimitSettings limits = Limits(new RateRule(Zone("small", size: 260), 2, int.MaxValue));
+        int passed = 0;
+        _ = Parallel.For(0, 100, _ =>
         {
             if (limits.Reserve(["a"], 0).Wait == 0)
             {
-                Interlocked.Increment(ref passed);
+                _ = Interlocked.Increment(ref passed);
             }
         });
         Assert.AreEqual(3, passed);
@@ -57,14 +56,14 @@ public sealed class RateLimitTests(TestContext testContext)
     public void InvalidLimitsFailCompilation(string directive)
     {
         using var dir = new TempDir();
-        Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($$"""events {} http { limit_req_zone $uri zone=z:32k rate=1r/s; {{directive}} server {} }""", dir));
+        _ = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($$"""events {} http { limit_req_zone $uri zone=z:32k rate=1r/s; {{directive}} server {} }""", dir));
     }
 
     [TestMethod]
     public async Task PreaccessInheritsRulesAndReportsDryRunWithoutBlocking()
     {
-        var port = TestConfig.FreePort();
-        await using var server = await RunningServer.StartAsync($$"""
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
             events {}
             http {
                 limit_req_zone $binary_remote_addr zone=ip:32k rate=1r/m;
@@ -80,12 +79,12 @@ public sealed class RateLimitTests(TestContext testContext)
                 }
             }
             """);
-        using var client = RunningServer.Client(port);
+        using HttpClient client = RunningServer.Client(port);
         async Task Check(string uri, HttpStatusCode code, string? expected)
         {
-            using var response = await client.GetAsync(uri, testContext.CancellationToken);
+            using HttpResponseMessage response = await client.GetAsync(uri, testContext.CancellationToken);
             Assert.AreEqual(code, response.StatusCode);
-            Assert.AreEqual(expected, response.Headers.TryGetValues("X-Limit", out var values) ? Assert.ContainsSingle(values) : null);
+            Assert.AreEqual(expected, response.Headers.TryGetValues("X-Limit", out IEnumerable<string>? values) ? Assert.ContainsSingle(values) : null);
         }
 
         await Check("/early", HttpStatusCode.NoContent, null);

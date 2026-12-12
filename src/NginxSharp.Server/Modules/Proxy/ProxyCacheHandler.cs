@@ -3,7 +3,9 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Primitives;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Pipeline;
 using NginxSharp.Server.Variables;
@@ -13,11 +15,12 @@ namespace NginxSharp.Server.Modules.Proxy;
 internal static class ProxyCacheHandler
 {
     private const string Status = "upstream_cache_status";
-    private static readonly HashSet<string> Sensitive = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> Sensitive =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "Range", "Upgrade", "Transfer-Encoding",
         "Cache-Control", "Pragma", "Expect", "X-HTTP-Method-Override",
-    };
+    ];
 
     public static Task<PhaseResult> HandleAsync(RequestContext ctx, ProxySettings proxy)
     {
@@ -44,7 +47,7 @@ internal static class ProxyCacheHandler
             return ProxyHandler.HandleAsync(ctx, proxy);
         }
 
-        var key = BuildKey(ctx, proxy, target, cache);
+        string key = BuildKey(ctx, proxy, target, cache);
         if (cache.Zone.Get(key) is { } hit)
         {
             ctx.SetVariable(Status, "HIT");
@@ -69,12 +72,12 @@ internal static class ProxyCacheHandler
         Add(ctx.RequestUri);
         Add(ProxyHandler.BuildUpstreamUri(ctx, proxy, target));
         Add(cache.Key?.Evaluate(ctx) ?? "");
-        foreach (var header in proxy.SetHeaders)
+        foreach ((string _, ComplexValue? Value) in proxy.SetHeaders)
         {
-            Add(header.Value.Evaluate(ctx));
+            Add(Value.Evaluate(ctx));
         }
 
-        foreach (var (name, values) in ctx.Request.Headers)
+        foreach ((string? name, StringValues values) in ctx.Request.Headers)
         {
             Add(name);
             Add(values.ToString());
@@ -86,7 +89,7 @@ internal static class ProxyCacheHandler
     private static async Task<PhaseResult> ReplayAsync(RequestContext ctx, CachedResponse hit)
     {
         ctx.Status = ctx.Response.StatusCode = 200;
-        foreach (var header in hit.Headers)
+        foreach (KeyValuePair<string, StringValues> header in hit.Headers)
         {
             ctx.Response.Headers[header.Key] = header.Value;
         }
@@ -98,12 +101,12 @@ internal static class ProxyCacheHandler
 
     private static async Task<PhaseResult> CaptureAsync(RequestContext ctx, ProxySettings proxy, ProxyCacheSettings cache, string key)
     {
-        var original = ctx.Response.Body;
+        Stream original = ctx.Response.Body;
         using var stream = new CaptureStream(original, ctx, cache);
         ctx.Response.Body = stream;
         try
         {
-            var result = await ProxyHandler.HandleAsync(ctx, proxy);
+            PhaseResult result = await ProxyHandler.HandleAsync(ctx, proxy);
             if (result is Handled && !ctx.Aborted && ctx.Status == 200 && stream.Complete is { } response)
             {
                 cache.Zone.Store(key, response);
@@ -119,7 +122,7 @@ internal static class ProxyCacheHandler
 
     private static TimeSpan Lifetime(HttpResponseMessage upstream, TimeSpan valid)
     {
-        var headers = upstream.Headers;
+        HttpResponseHeaders headers = upstream.Headers;
         if (headers.Contains("Set-Cookie") || headers.Contains("Vary") || headers.Contains("Pragma") || headers.Contains("Age") ||
             headers.Contains("X-Accel-Expires") || headers.Contains("X-Accel-Buffering") || headers.Contains("WWW-Authenticate") || headers.Contains("Trailer") ||
             upstream.Content.Headers.Contains("Expires") || upstream.Content.Headers.Contains("Content-Range") ||
@@ -128,9 +131,9 @@ internal static class ProxyCacheHandler
             return default;
         }
 
-        if (headers.NonValidated.TryGetValues("Cache-Control", out var values))
+        if (headers.NonValidated.TryGetValues("Cache-Control", out HeaderStringValues values))
         {
-            if (!CacheControlHeaderValue.TryParse(values.ToString(), out var control) || control.NoStore || control.Private || control.NoCache ||
+            if (!CacheControlHeaderValue.TryParse(values.ToString(), out CacheControlHeaderValue? control) || control.NoStore || control.Private || control.NoCache ||
                 control.Extensions.Count != 0 || control.MaxAge == TimeSpan.Zero || control.SharedMaxAge == TimeSpan.Zero)
             {
                 return default;
@@ -138,8 +141,8 @@ internal static class ProxyCacheHandler
 
             if ((control.SharedMaxAge ?? control.MaxAge) is { } age)
             {
-                var elapsed = DateTimeOffset.UtcNow - (headers.Date ?? DateTimeOffset.UtcNow);
-                var remaining = age - (elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero);
+                TimeSpan elapsed = DateTimeOffset.UtcNow - (headers.Date ?? DateTimeOffset.UtcNow);
+                TimeSpan remaining = age - (elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero);
                 return valid == default || remaining < valid ? remaining : valid;
             }
         }
@@ -164,15 +167,15 @@ internal static class ProxyCacheHandler
                 return;
             }
 
-            var ttl = Lifetime(upstream, cache.Valid);
+            TimeSpan ttl = Lifetime(upstream, cache.Valid);
             if (ttl <= TimeSpan.Zero)
             {
                 return;
             }
 
-            var length = (int)ctx.Response.ContentLength.Value;
-            var headers = ctx.Response.Headers;
-            var size = length + 512L + headers.Sum(h => 64L + 2L * (h.Key.Length + h.Value.ToString().Length));
+            int length = (int)ctx.Response.ContentLength.Value;
+            IHeaderDictionary headers = ctx.Response.Headers;
+            long size = length + 512L + headers.Sum(h => 64L + 2L * (h.Key.Length + h.Value.ToString().Length));
             if (cache.Zone.Reserve(size))
             {
                 _response = new CachedResponse(new byte[length], [.. headers], ctx.StartTimestamp, ttl, size);
@@ -220,10 +223,15 @@ internal static class ProxyCacheHandler
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
         public override void Flush() => inner.Flush();
+
         public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
         public override void SetLength(long value) => throw new NotSupportedException();
+
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

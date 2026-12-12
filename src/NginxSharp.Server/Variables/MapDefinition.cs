@@ -9,7 +9,7 @@ namespace NginxSharp.Server.Variables;
 /// <summary>A compiled <c>map $source $variable { ... }</c> block.</summary>
 public sealed class MapDefinition(string variable)
 {
-    private readonly Dictionary<string, ComplexValue> _exact = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ComplexValue> _exact = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly List<(string Suffix, ComplexValue Value)> _leadingWildcards = [];
     private readonly List<(string Prefix, ComplexValue Value)> _trailingWildcards = [];
     private readonly List<(PcreRegex Regex, ComplexValue Value)> _regexes = [];
@@ -19,16 +19,15 @@ public sealed class MapDefinition(string variable)
 
     public string Variable { get; } = variable;
 
-    public static string VariableName(Directive d, string arg) =>
-        arg.Length > 1 && arg[0] == '$' ? arg[1..] : throw new ConfigException($"invalid variable name \"{arg}\"", d);
+    public static string VariableName(Directive d, string arg) => arg.Length > 1 && arg[0] == '$' ? arg[1..] : throw new ConfigException($"invalid variable name \"{arg}\"", d);
 
     public void Compile(Directive map, VariableRegistry variables)
     {
         _source = ComplexValue.Parse(map.Args[0], variables);
-        var hostnames = false;
-        foreach (var entry in map.Block!.Directives)
+        bool hostnames = false;
+        foreach (Directive entry in map.Block!.Directives)
         {
-            var key = entry.Name;
+            string key = entry.Name;
             switch (key)
             {
                 case "hostnames" when entry.Args.Count == 0:
@@ -51,7 +50,7 @@ public sealed class MapDefinition(string variable)
             }
             else if (key.Length > 1 && key[0] == '~')
             {
-                var caseless = key.Length > 2 && key[1] == '*';
+                bool caseless = key.Length > 2 && key[1] == '*';
                 _regexes.Add((NginxRegex.Create(key[(caseless ? 2 : 1)..], caseless, entry), value));
             }
             else if (hostnames && key.StartsWith("*.", StringComparison.Ordinal))
@@ -60,7 +59,7 @@ public sealed class MapDefinition(string variable)
             }
             else if (hostnames && key.StartsWith('.'))
             {
-                _exact.TryAdd(key[1..], value);
+                _ = _exact.TryAdd(key[1..], value);
                 _leadingWildcards.Add((key.ToLowerInvariant(), value));
             }
             else if (hostnames && key.EndsWith(".*", StringComparison.Ordinal))
@@ -83,13 +82,13 @@ public sealed class MapDefinition(string variable)
 
     public string? Evaluate(RequestContext ctx)
     {
-        var cacheKey = "\0map:" + Variable;
+        string cacheKey = "\0map:" + Variable;
         if (!_volatile && ctx.GetVariable(cacheKey) is { } cached)
         {
             return cached;
         }
 
-        var result = Find(ctx);
+        string result = Find(ctx);
         if (!_volatile)
         {
             ctx.SetVariable(cacheKey, result);
@@ -100,14 +99,14 @@ public sealed class MapDefinition(string variable)
 
     private string Find(RequestContext ctx)
     {
-        var input = _source.Evaluate(ctx);
-        if (_exact.TryGetValue(input, out var value))
+        string input = _source.Evaluate(ctx);
+        if (_exact.TryGetValue(input, out ComplexValue? value))
         {
             return value.Evaluate(ctx);
         }
 
-        var lower = input.ToLowerInvariant();
-        foreach (var (suffix, v) in _leadingWildcards)
+        string lower = input.ToLowerInvariant();
+        foreach ((string? suffix, ComplexValue? v) in _leadingWildcards)
         {
             if (lower.EndsWith(suffix, StringComparison.Ordinal))
             {
@@ -115,7 +114,7 @@ public sealed class MapDefinition(string variable)
             }
         }
 
-        foreach (var (prefix, v) in _trailingWildcards)
+        foreach ((string? prefix, ComplexValue? v) in _trailingWildcards)
         {
             if (lower.StartsWith(prefix, StringComparison.Ordinal))
             {
@@ -123,9 +122,9 @@ public sealed class MapDefinition(string variable)
             }
         }
 
-        foreach (var (regex, v) in _regexes)
+        foreach ((PcreRegex? regex, ComplexValue? v) in _regexes)
         {
-            var match = regex.Match(input);
+            Match match = regex.Match(input);
             if (match.Success)
             {
                 ctx.SetCaptures(regex, match);

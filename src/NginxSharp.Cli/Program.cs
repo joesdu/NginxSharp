@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using NginxSharp.Cli;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Hosting;
+using NginxSharp.Server.Model;
 using NginxSharp.Server.Modules;
 using NginxSharp.Server.Variables;
 
@@ -36,7 +37,7 @@ if (cmd.Version)
     return 0;
 }
 
-var prefix = Path.GetFullPath(cmd.Prefix ?? DefaultPrefix());
+string prefix = Path.GetFullPath(cmd.Prefix ?? DefaultPrefix());
 var options = new StartupOptions(prefix, cmd.ConfigFile ?? "conf/nginx.conf", cmd.GlobalDirectives, cmd.ErrorLog);
 
 if (cmd.Test)
@@ -60,7 +61,7 @@ static void PrintVersion() =>
 
 static void PrintDiagnostics(IEnumerable<ConfigDiagnostic> diagnostics)
 {
-    foreach (var d in diagnostics)
+    foreach (ConfigDiagnostic d in diagnostics)
     {
         Console.Error.WriteLine($"nginx: {d}");
     }
@@ -70,7 +71,7 @@ static async Task<int> TestAsync(StartupOptions options, bool dump, bool quiet)
 {
     try
     {
-        await using var config = ConfigBootstrap.Load(options, openLogs: false);
+        await using RuntimeConfig config = ConfigBootstrap.Load(options, openLogs: false);
         if (!quiet)
         {
             PrintDiagnostics(config.Diagnostics);
@@ -102,13 +103,13 @@ static async Task<int> SignalAsync(StartupOptions options, string signal)
     try
     {
         string pidPath;
-        await using (var config = ConfigBootstrap.Load(options, openLogs: false))
+        await using (RuntimeConfig config = ConfigBootstrap.Load(options, openLogs: false))
         {
             pidPath = config.PidPath;
         }
 
-        var pid = ConfigBootstrap.ReadPid(pidPath);
-        var response = await ControlChannel.SendAsync(pid, signal, TimeSpan.FromSeconds(signal is "quit" ? 120 : 30));
+        int pid = ConfigBootstrap.ReadPid(pidPath);
+        string response = await ControlChannel.SendAsync(pid, signal, TimeSpan.FromSeconds(signal is "quit" ? 120 : 30));
         if (response.StartsWith("error", StringComparison.Ordinal))
         {
             Console.Error.WriteLine($"nginx: [error] {response}");
@@ -131,7 +132,7 @@ static async Task<int> SignalAsync(StartupOptions options, string signal)
 
 static async Task<int> RunAsync(StartupOptions options)
 {
-    NginxSharp.Server.Model.RuntimeConfig config;
+    RuntimeConfig config;
     try
     {
         config = ConfigBootstrap.Load(options, openLogs: true);
@@ -144,7 +145,7 @@ static async Task<int> RunAsync(StartupOptions options)
 
     config.ErrorLog = NginxHost.CreateErrorLog(config);
     PrintDiagnostics(config.Diagnostics);
-    foreach (var d in config.Diagnostics)
+    foreach (ConfigDiagnostic d in config.Diagnostics)
     {
         config.ErrorLog.Log(d.Level, d.Location.Line > 0 ? $"{d.Message} in {d.Location}" : d.Message);
     }
@@ -161,10 +162,10 @@ static async Task<int> RunAsync(StartupOptions options)
         return 1;
     }
 
-    var pidPath = config.PidPath;
+    string pidPath = config.PidPath;
     try
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(pidPath)!);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(pidPath)!);
         await File.WriteAllTextAsync(pidPath, Environment.ProcessId + "\n");
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -185,10 +186,10 @@ static async Task<int> RunAsync(StartupOptions options)
                 host.Reopen();
                 return "ok";
             case "stop":
-                shutdown.TrySetResult(false);
+                _ = shutdown.TrySetResult(false);
                 return "ok";
             case "quit":
-                shutdown.TrySetResult(true);
+                _ = shutdown.TrySetResult(true);
                 return "ok";
             default:
                 return $"error: unknown command \"{command}\"";
@@ -196,13 +197,13 @@ static async Task<int> RunAsync(StartupOptions options)
     }
 
     await using var control = new ControlChannel(Environment.ProcessId, HandleCommandAsync);
-    using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; shutdown.TrySetResult(false); });
-    using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; shutdown.TrySetResult(false); });
-    using var sigquit = PosixSignalRegistration.Create(PosixSignal.SIGQUIT, ctx => { ctx.Cancel = true; shutdown.TrySetResult(true); });
-    using var sighup = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => { ctx.Cancel = true; _ = host.ReloadAsync(); });
-    using var sigusr1 = OperatingSystem.IsLinux() ? PosixSignalRegistration.Create((PosixSignal)10, ctx => { ctx.Cancel = true; host.Reopen(); }) : null;
+    using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; _ = shutdown.TrySetResult(false); });
+    using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; _ = shutdown.TrySetResult(false); });
+    using var sigquit = PosixSignalRegistration.Create(PosixSignal.SIGQUIT, ctx => { ctx.Cancel = true; _ = shutdown.TrySetResult(true); });
+    using PosixSignalRegistration? sighup = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => { ctx.Cancel = true; _ = host.ReloadAsync(); });
+    using PosixSignalRegistration? sigusr1 = OperatingSystem.IsLinux() ? PosixSignalRegistration.Create((PosixSignal)10, ctx => { ctx.Cancel = true; host.Reopen(); }) : null;
 
-    var graceful = await shutdown.Task;
+    bool graceful = await shutdown.Task;
     await host.StopAsync(graceful);
     try
     {

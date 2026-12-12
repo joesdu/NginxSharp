@@ -15,17 +15,17 @@ public static class UriNormalizer
                 return "*";
             }
 
-            var schemeEnd = rawPath.IndexOf("://", StringComparison.Ordinal);
+            int schemeEnd = rawPath.IndexOf("://", StringComparison.Ordinal);
             if (schemeEnd < 0)
             {
                 return null;
             }
 
-            var slash = rawPath.IndexOf('/', schemeEnd + 3);
+            int slash = rawPath.IndexOf('/', schemeEnd + 3);
             rawPath = slash < 0 ? "/" : rawPath[slash..];
         }
 
-        var decoded = Decode(rawPath);
+        string? decoded = Decode(rawPath);
         if (decoded is null || decoded.Contains('\0', StringComparison.Ordinal))
         {
             return null;
@@ -39,9 +39,9 @@ public static class UriNormalizer
         }
 
         var segments = new List<string>();
-        var parts = decoded[1..].Split('/');
-        var trailingSlash = decoded.EndsWith('/') || decoded.EndsWith("/.", StringComparison.Ordinal) || decoded.EndsWith("/..", StringComparison.Ordinal);
-        for (var i = 0; i < parts.Length; i++)
+        string[] parts = decoded[1..].Split('/');
+        bool trailingSlash = decoded.EndsWith('/') || decoded.EndsWith("/.", StringComparison.Ordinal) || decoded.EndsWith("/..", StringComparison.Ordinal);
+        for (int i = 0; i < parts.Length; i++)
         {
             switch (parts[i])
             {
@@ -63,10 +63,10 @@ public static class UriNormalizer
         }
 
         var sb = new StringBuilder("/");
-        sb.AppendJoin('/', segments);
+        _ = sb.AppendJoin('/', segments);
         if (trailingSlash && segments.Count > 0)
         {
-            sb.Append('/');
+            _ = sb.Append('/');
         }
 
         return sb.ToString();
@@ -80,9 +80,9 @@ public static class UriNormalizer
         }
 
         var bytes = new List<byte>(s.Length);
-        for (var i = 0; i < s.Length; i++)
+        for (int i = 0; i < s.Length; i++)
         {
-            var c = s[i];
+            char c = s[i];
             if (c == '%' && i + 2 < s.Length && Uri.IsHexDigit(s[i + 1]) && Uri.IsHexDigit(s[i + 2]))
             {
                 bytes.Add((byte)Convert.ToInt32(s.Substring(i + 1, 2), 16));
@@ -105,16 +105,16 @@ public static class UriNormalizer
     public static string Escape(string uri)
     {
         var sb = new StringBuilder(uri.Length + 8);
-        foreach (var b in Encoding.UTF8.GetBytes(uri))
+        foreach (byte b in Encoding.UTF8.GetBytes(uri))
         {
-            var c = (char)b;
+            char c = (char)b;
             if (b < 0x80 && (char.IsAsciiLetterOrDigit(c) || "/-._~!$&'()*+,;=:@%".Contains(c, StringComparison.Ordinal)))
             {
-                sb.Append(c);
+                _ = sb.Append(c);
             }
             else
             {
-                sb.Append('%').Append(b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+                _ = sb.Append('%').Append(b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
             }
         }
 

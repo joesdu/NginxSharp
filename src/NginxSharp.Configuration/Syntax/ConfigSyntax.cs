@@ -27,8 +27,7 @@ public sealed class Directive(string name, string[] args, bool[] quoted, ConfigB
 
     public string Arg(int index) => Args[index];
 
-    public override string ToString() =>
-        Args.Count == 0 ? Name : $"{Name} {string.Join(' ', Args)}";
+    public override string ToString() => Args.Count == 0 ? Name : $"{Name} {string.Join(' ', Args)}";
 }
 
 /// <summary>An ordered list of directives (the main context, or the body of a block directive).</summary>

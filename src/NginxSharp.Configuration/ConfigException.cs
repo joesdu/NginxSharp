@@ -20,15 +20,9 @@ public sealed class ConfigException : Exception
     {
     }
 
-    public ConfigException()
-    {
-        Detail = "";
-    }
+    public ConfigException() => Detail = "";
 
-    public ConfigException(string message, Exception innerException) : base(message, innerException)
-    {
-        Detail = message;
-    }
+    public ConfigException(string message, Exception innerException) : base(message, innerException) => Detail = message;
 
     public string Detail { get; }
 
@@ -56,6 +50,5 @@ public enum DiagnosticLevel
 /// <summary>A non-fatal message emitted while loading the configuration.</summary>
 public sealed record ConfigDiagnostic(DiagnosticLevel Level, string Message, SourceLocation Location)
 {
-    public override string ToString() =>
-        Location.Line > 0 ? $"[{Level.ToString().ToLowerInvariant()}] {Message} in {Location}" : $"[{Level.ToString().ToLowerInvariant()}] {Message}";
+    public override string ToString() => Location.Line > 0 ? $"[{Level.ToString().ToLowerInvariant()}] {Message} in {Location}" : $"[{Level.ToString().ToLowerInvariant()}] {Message}";
 }

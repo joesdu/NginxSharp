@@ -35,12 +35,12 @@ public static class Htpasswd
             return HtpasswdResult.FileError;
         }
 
-        if (!users.TryGetValue(user, out var hash))
+        if (!users.TryGetValue(user, out string? hash))
         {
             return HtpasswdResult.UserNotFound;
         }
 
-        var ok = Check(hash, password);
+        bool? ok = Check(hash, password);
         return ok switch
         {
             true => HtpasswdResult.Ok,
@@ -52,7 +52,7 @@ public static class Htpasswd
     /// <returns><see langword="null"/> when the hash scheme is not supported.</returns>
     public static bool? Check(string hash, string password)
     {
-        var pw = Encoding.UTF8.GetBytes(password);
+        byte[] pw = Encoding.UTF8.GetBytes(password);
         if (hash.StartsWith("{PLAIN}", StringComparison.Ordinal))
         {
             return FixedEquals(hash[7..], password);
@@ -80,17 +80,17 @@ public static class Htpasswd
                 return false;
             }
 
-            var salt = decoded[20..];
-            var digest = SHA1.HashData([.. pw, .. salt]);
+            byte[] salt = decoded[20..];
+            byte[] digest = SHA1.HashData([.. pw, .. salt]);
             return CryptographicOperations.FixedTimeEquals(digest, decoded.AsSpan(0, 20));
         }
 
         if (hash.StartsWith("$apr1$", StringComparison.Ordinal) || hash.StartsWith("$1$", StringComparison.Ordinal))
         {
-            var magic = hash.StartsWith("$1$", StringComparison.Ordinal) ? "$1$" : "$apr1$";
-            var rest = hash[magic.Length..];
-            var end = rest.IndexOf('$', StringComparison.Ordinal);
-            var salt = end < 0 ? rest : rest[..end];
+            string magic = hash.StartsWith("$1$", StringComparison.Ordinal) ? "$1$" : "$apr1$";
+            string rest = hash[magic.Length..];
+            int end = rest.IndexOf('$', StringComparison.Ordinal);
+            string salt = end < 0 ? rest : rest[..end];
             return FixedEquals(hash, Md5Crypt(password, salt, magic));
         }
 
@@ -104,24 +104,24 @@ public static class Htpasswd
             salt = salt[..8];
         }
 
-        var pw = Encoding.UTF8.GetBytes(password);
-        var saltBytes = Encoding.UTF8.GetBytes(salt);
-        var magicBytes = Encoding.UTF8.GetBytes(magic);
+        byte[] pw = Encoding.UTF8.GetBytes(password);
+        byte[] saltBytes = Encoding.UTF8.GetBytes(salt);
+        byte[] magicBytes = Encoding.UTF8.GetBytes(magic);
 
-        var alt = MD5.HashData([.. pw, .. saltBytes, .. pw]);
+        byte[] alt = MD5.HashData([.. pw, .. saltBytes, .. pw]);
         var ctx = new List<byte>([.. pw, .. magicBytes, .. saltBytes]);
-        for (var pl = pw.Length; pl > 0; pl -= 16)
+        for (int pl = pw.Length; pl > 0; pl -= 16)
         {
             ctx.AddRange(alt.AsSpan(0, Math.Min(16, pl)));
         }
 
-        for (var i = pw.Length; i != 0; i >>= 1)
+        for (int i = pw.Length; i != 0; i >>= 1)
         {
             ctx.Add((i & 1) != 0 ? (byte)0 : (pw.Length > 0 ? pw[0] : (byte)0));
         }
 
-        var final = MD5.HashData([.. ctx]);
-        for (var i = 0; i < 1000; i++)
+        byte[] final = MD5.HashData([.. ctx]);
+        for (int i = 0; i < 1000; i++)
         {
             var round = new List<byte>(64);
             round.AddRange((i & 1) != 0 ? pw : final);
@@ -139,7 +139,7 @@ public static class Htpasswd
             final = MD5.HashData([.. round]);
         }
 
-        var sb = new StringBuilder(magic).Append(salt).Append('$');
+        StringBuilder sb = new StringBuilder(magic).Append(salt).Append('$');
         To64(sb, (final[0] << 16) | (final[6] << 8) | final[12], 4);
         To64(sb, (final[1] << 16) | (final[7] << 8) | final[13], 4);
         To64(sb, (final[2] << 16) | (final[8] << 8) | final[14], 4);
@@ -153,44 +153,43 @@ public static class Htpasswd
     {
         while (n-- > 0)
         {
-            sb.Append(Itoa64[value & 0x3f]);
+            _ = sb.Append(Itoa64[value & 0x3f]);
             value >>= 6;
         }
     }
 
-    private static bool FixedEquals(string a, string b) =>
-        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
+    private static bool FixedEquals(string a, string b) => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
     private static Dictionary<string, string> Load(string file)
     {
-        var modified = File.GetLastWriteTimeUtc(file);
+        DateTime modified = File.GetLastWriteTimeUtc(file);
         if (!File.Exists(file))
         {
             throw new FileNotFoundException(file);
         }
 
-        if (Cache.TryGetValue(file, out var cached) && cached.Modified == modified)
+        if (Cache.TryGetValue(file, out (DateTime Modified, Dictionary<string, string> Users) cached) && cached.Modified == modified)
         {
             return cached.Users;
         }
 
         var users = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var raw in File.ReadLines(file))
+        foreach (string raw in File.ReadLines(file))
         {
-            var line = raw.Trim();
+            string line = raw.Trim();
             if (line.Length == 0 || line[0] == '#')
             {
                 continue;
             }
 
-            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            int colon = line.IndexOf(':', StringComparison.Ordinal);
             if (colon <= 0)
             {
                 continue;
             }
 
-            var hash = line[(colon + 1)..];
-            var extra = hash.IndexOf(':', StringComparison.Ordinal);
+            string hash = line[(colon + 1)..];
+            int extra = hash.IndexOf(':', StringComparison.Ordinal);
             users[line[..colon]] = extra >= 0 ? hash[..extra] : hash;
         }
 
