@@ -33,7 +33,7 @@
 - [ ] `fastcgi_pass`（PHP-FPM）、`uwsgi_pass`、`grpc_pass`
 - [ ] `stream {}`（TCP/UDP 四层代理）
 - [ ] `sub_filter`、`ssi`
-- [ ] HTTP/3（`listen ... quic`，基于 MsQuic）
+- [x] HTTP/3（`listen ... quic`，Kestrel QUIC；需要 TLS 与平台支持）
 
 ### M4：性能与运维
 - [ ] 基准测试（`wrk` / `bombardier`）对标 nginx，热路径零分配优化

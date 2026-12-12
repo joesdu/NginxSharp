@@ -44,8 +44,24 @@ public sealed class RequestDispatcher(ConfigHolder holder)
         {
             var group = http.Connection.LocalIpAddress is null
                 ? config.Http?.ListenGroups.FirstOrDefault(g => g.Listen.UnixPath is not null)
-                : config.Http?.FindGroup(ctx.LocalAddress, http.Connection.LocalPort, null);
-            group ??= config.Http?.ListenGroups is { Count: > 0 } groups ? groups[0] : null;
+                : config.Http?.FindGroup(ctx.LocalAddress, http.Connection.LocalPort, null, HttpProtocol.IsHttp3(http.Request.Protocol));
+            // AllowAlternateSchemes is server-wide. Only a PROXY h2c listener may
+            // receive the original HTTPS :scheme; never infer TLS on this hop.
+            if (HttpProtocol.IsHttp2(http.Request.Protocol))
+            {
+                var tls = http.Features.Get<Microsoft.AspNetCore.Http.Features.ITlsConnectionFeature>() is not null;
+                var expected = tls ? "https" : "http";
+                if (http.Request.Scheme != expected)
+                {
+                    if (tls || group?.Listen.ProxyProtocol != true || http.Request.Scheme != "https")
+                    {
+                        http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+
+                    http.Request.Scheme = expected;
+                }
+            }
             if (group is null)
             {
                 http.Abort();

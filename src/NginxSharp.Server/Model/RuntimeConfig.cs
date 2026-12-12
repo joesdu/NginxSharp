@@ -26,12 +26,18 @@ public sealed class HttpConfig
     public bool UnderscoresInHeaders { get; init; }
 
     /// <summary>Finds the listen group for a connection's local endpoint (exact address first, then wildcard).</summary>
-    public ListenGroup? FindGroup(System.Net.IPAddress local, int port, string? unixPath)
+    public ListenGroup? FindGroup(System.Net.IPAddress local, int port, string? unixPath) => FindGroup(local, port, unixPath, false);
+
+    internal ListenGroup? FindGroup(System.Net.IPAddress local, int port, string? unixPath, bool http3)
     {
         ListenGroup? wildcard = null;
         foreach (var group in ListenGroups)
         {
             var l = group.Listen;
+            if (l.Http3 != http3)
+            {
+                continue;
+            }
             if (unixPath is not null)
             {
                 if (l.UnixPath == unixPath)

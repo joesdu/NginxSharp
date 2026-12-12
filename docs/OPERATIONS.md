@@ -147,6 +147,10 @@ http {
 dotnet publish src/NginxSharp.Cli -c Release -o artifacts/publish
 ```
 
+**Xray 已终止 TLS**：使用 `listen 127.0.0.1:18443 proxy_protocol; http2 on;`，不加 `ssl`。先解析 PROXY v1/v2，再按连接前言识别 HTTP/1.1 与 h2c prior knowledge，不处理 HTTP/1.1 Upgrade 到 h2c。隔离测试时让 Xray 的测试入口分别转发两种协议，逐域名核对状态码、真实 IP 和日志。不能只看 `-t` 和监听状态。
+
+**直接终止 TLS**：同一 server 内分开写 `listen 443 ssl; listen 443 quic; http2 on;`，配置证书、私钥及 TLS 1.3。TCP 用 ALPN，UDP 用 HTTP/3。需要平台 QUIC 支持（Linux 需兼容的 libmsquic），开放相应 UDP 端口；按需显式配置 `add_header Alt-Svc 'h3=":443"; ma=86400' always;`。QUIC 不接受 TCP PROXY 头，也不会通过 Xray 的明文 TCP 转发自动启用。
+
 Native AOT 需要在目标操作系统上构建。仓库提供以下 .NET Native AOT 目标配置：
 
 | RID | 平台 |

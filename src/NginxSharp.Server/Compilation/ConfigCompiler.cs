@@ -344,9 +344,14 @@ public sealed partial class ConfigCompiler
             Names = names,
             Listens = listens,
             Tls = listens.Any(l => l.Ssl) ? LoadTls(scope, s) : null,
-            Http2 = scope.Flag("http2", false) || listens.Any(l => l.Http2),
+            Http2 = scope.Flag("http2", false),
             MergeSlashes = scope.Flag("merge_slashes", true),
         };
+
+        if (listens.Any(l => l.Http3) && (server.Tls!.Protocols & SslProtocols.Tls13) == 0)
+        {
+            throw new ConfigException("QUIC requires TLSv1.3", s);
+        }
 
         server.Rewrite = RewriteProgram.Compile(block, _variables, null);
         List<LocationConfig> top = [];
@@ -415,7 +420,7 @@ public sealed partial class ConfigCompiler
             throw new ConfigException($"invalid port in \"{value}\" of the \"listen\" directive", d);
         }
 
-        bool ssl = false, http2 = false, def = false, proxyProtocol = false;
+        bool ssl = false, http2 = false, http3 = false, def = false, proxyProtocol = false;
         foreach (var arg in d.Args.Skip(1))
         {
             var key = arg.Split('=')[0];
@@ -433,8 +438,9 @@ public sealed partial class ConfigCompiler
                 case "proxy_protocol" when arg == key:
                     proxyProtocol = true;
                     break;
-                case "quic":
-                    Warn($"the \"{key}\" parameter of the \"listen\" directive is not supported and ignored", d);
+                case "quic" when arg == key:
+                    http3 = true;
+                    ssl = true;
                     break;
                 case "reuseport" or "deferred" or "bind" or "ipv6only" or "backlog" or "rcvbuf" or "sndbuf" or "accept_filter" or "fastopen" or "so_keepalive" or "setfib":
                     break;
@@ -448,7 +454,17 @@ public sealed partial class ConfigCompiler
             address = null;
         }
 
-        return new ListenOptions(address, port, unix, ssl, http2, def) { ProxyProtocol = proxyProtocol };
+        if (http3 && (unix is not null || http2 || d.Args.Contains("ssl")))
+        {
+            throw new ConfigException("quic requires a separate UDP listen without ssl or http2 parameters", d);
+        }
+
+        if (http3 && proxyProtocol)
+        {
+            throw new ConfigException("the \"quic\" and \"proxy_protocol\" parameters cannot be used together", d);
+        }
+
+        return new ListenOptions(address, port, unix, ssl, http2, def) { Http3 = http3, ProxyProtocol = proxyProtocol };
     }
 
     private static IPAddress ResolveListenHost(Directive d, string host)

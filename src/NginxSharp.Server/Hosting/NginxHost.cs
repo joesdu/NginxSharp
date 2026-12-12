@@ -15,8 +15,11 @@ using NginxSharp.Server.Pipeline;
 namespace NginxSharp.Server.Hosting;
 
 /// <summary>A socket Kestrel binds, derived from the <c>listen</c> directives.</summary>
-public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, bool Ssl, bool Http2, SslProtocols Protocols)
+public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, bool Ssl, bool Http2, bool Http3, SslProtocols Protocols)
 {
+    public Binding(IPAddress? address, int port, string? unixPath, bool ssl, bool http2, SslProtocols protocols)
+        : this(address, port, unixPath, ssl, http2, false, protocols) { }
+
     public bool ProxyProtocol { get; init; }
 
     public override string ToString() => UnixPath is not null ? $"unix:{UnixPath}" : $"{Model.ListenOptions.FormatAddress(Address ?? IPAddress.Any)}:{Port}";
@@ -166,23 +169,24 @@ public sealed class NginxHost : IAsyncDisposable
         List<Binding> result = [];
         foreach (var unix in groups.Where(g => g.Listen.UnixPath is not null))
         {
-            result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2, Protocols(unix))
+            result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2 || unix.Servers.Any(s => s.Http2), unix.Listen.Http3, Protocols(unix))
             {
                 ProxyProtocol = unix.Listen.ProxyProtocol,
             });
         }
 
-        foreach (var byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => g.Listen.Port).OrderBy(g => g.Key))
+        foreach (var byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => (g.Listen.Port, g.Listen.Http3)).OrderBy(g => g.Key))
         {
             var list = byPort.ToList();
             var v6Any = list.FirstOrDefault(g => g.Listen.Address?.Equals(IPAddress.IPv6Any) == true);
             var v4Any = list.FirstOrDefault(g => g.Listen.Address is null);
             var ssl = list.Any(g => g.Listen.Ssl);
             var h2 = list.Any(g => g.Listen.Http2 || g.Servers.Any(s => s.Http2));
+            var h3 = list.Any(g => g.Listen.Http3);
             var protocols = list.Where(g => g.Listen.Ssl).Select(Protocols).FirstOrDefault(SslProtocols.Tls12 | SslProtocols.Tls13);
             if (v6Any is not null || v4Any is not null)
             {
-                result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key, null, ssl, h2, protocols)
+                result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key.Port, null, ssl, h2, h3, protocols)
                 {
                     ProxyProtocol = list.Any(g => g.Listen.ProxyProtocol),
                 });
@@ -191,7 +195,7 @@ public sealed class NginxHost : IAsyncDisposable
 
             foreach (var g in list)
             {
-                result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), Protocols(g))
+                result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), g.Listen.Http3, Protocols(g))
                 {
                     ProxyProtocol = g.Listen.ProxyProtocol,
                 });
@@ -213,9 +217,25 @@ public sealed class NginxHost : IAsyncDisposable
         builder.Logging.AddProvider(new ErrorLogLoggerProvider(() => _holder!.Current.ErrorLog));
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.WebHost.UseKestrelCore();
+        if (bindings.Any(b => b.Http3))
+        {
+            builder.WebHost.UseKestrelHttpsConfiguration().UseQuic();
+        }
+
+        var cleartext = bindings.Any(b => !b.Ssl && b.Http2) ? new CleartextHttp2() : null;
+        if (cleartext is not null)
+        {
+            builder.Services.AddSingleton<Microsoft.AspNetCore.Connections.IConnectionListenerFactory>(cleartext);
+        }
         builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.ShutdownTimeout = config.ShutdownTimeout);
         builder.WebHost.ConfigureKestrel(options =>
         {
+            if (cleartext is not null)
+            {
+                options.Listen(cleartext, cleartext.Configure);
+                options.AllowAlternateSchemes = bindings.Any(b => b.ProxyProtocol && !b.Ssl && b.Http2);
+            }
+
             options.AddServerHeader = false;
             options.AllowSynchronousIO = false;
             options.Limits.MaxRequestBodySize = null;
@@ -231,7 +251,8 @@ public sealed class NginxHost : IAsyncDisposable
             {
                 void Configure(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listen)
                 {
-                    listen.Protocols = binding.Ssl && binding.Http2 ? HttpProtocols.Http1AndHttp2 : HttpProtocols.Http1;
+                    listen.Protocols = binding.Http3 ? HttpProtocols.Http3 :
+                        binding.Ssl && binding.Http2 ? HttpProtocols.Http1AndHttp2 : HttpProtocols.Http1;
                     if (binding.ProxyProtocol)
                     {
                         // A wildcard socket can serve both plain and PROXY addresses, even after a hot reload.
@@ -240,6 +261,18 @@ public sealed class NginxHost : IAsyncDisposable
                             var current = Current.Http;
                             return current is not null && FindGroup(current, connection.LocalEndPoint, binding)?.Listen.ProxyProtocol == true
                                 ? ProxyProtocol.AcceptAsync(connection, next, current.ClientHeaderTimeout)
+                                : next(connection);
+                        });
+                    }
+
+                    if (!binding.Ssl && binding.Http2)
+                    {
+                        listen.Use(next => connection =>
+                        {
+                            var current = Current.Http!;
+                            var group = FindGroup(current, connection.LocalEndPoint, binding);
+                            return group is not null && (group.Listen.Http2 || group.Servers.Any(s => s.Http2))
+                                ? cleartext!.DispatchAsync(connection, next, current.ClientHeaderTimeout)
                                 : next(connection);
                         });
                     }
@@ -280,13 +313,13 @@ public sealed class NginxHost : IAsyncDisposable
 
     private static Routing.ListenGroup? FindGroup(HttpConfig http, EndPoint? local, Binding binding)
     {
-        var ip = (local as IPEndPoint)?.Address ?? IPAddress.Any;
+        var ip = (local as IPEndPoint)?.Address ?? binding.Address ?? IPAddress.Any;
         if (ip.IsIPv4MappedToIPv6)
         {
             ip = ip.MapToIPv4();
         }
 
-        return http.FindGroup(ip, (local as IPEndPoint)?.Port ?? binding.Port, binding.UnixPath);
+        return http.FindGroup(ip, (local as IPEndPoint)?.Port ?? binding.Port, binding.UnixPath, binding.Http3);
     }
 
     private X509Certificate2? SelectCertificate(EndPoint? local, Binding binding, string? sni)

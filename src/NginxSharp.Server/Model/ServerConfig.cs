@@ -9,10 +9,12 @@ namespace NginxSharp.Server.Model;
 /// <summary>A parsed <c>listen</c> directive.</summary>
 public sealed record ListenOptions(IPAddress? Address, int Port, string? UnixPath, bool Ssl, bool Http2, bool DefaultServer)
 {
+    public bool Http3 { get; init; }
+
     public bool ProxyProtocol { get; init; }
 
     /// <summary>Socket identity used to group servers (<c>0.0.0.0:80</c>, <c>[::1]:443</c>, <c>unix:/tmp/s</c>).</summary>
-    public string Key => UnixPath is not null ? $"unix:{UnixPath}" : $"{FormatAddress(Address)}:{Port}";
+    public string Key => UnixPath is not null ? $"unix:{UnixPath}" : $"{(Http3 ? "udp:" : "")}{FormatAddress(Address)}:{Port}";
 
     public bool IsWildcard => UnixPath is null && (Address is null || Address.Equals(IPAddress.Any) || Address.Equals(IPAddress.IPv6Any));
 

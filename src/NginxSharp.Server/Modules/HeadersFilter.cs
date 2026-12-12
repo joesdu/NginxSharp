@@ -11,7 +11,7 @@ public static class HeadersFilter
 {
     public const string ProductName = "NginxSharp";
 
-    public static readonly string ProductVersion = typeof(HeadersFilter).Assembly.GetName().Version?.ToString(3) ?? "0.1.1";
+    public static readonly string ProductVersion = typeof(HeadersFilter).Assembly.GetName().Version?.ToString(3) ?? "0.1.2";
 
     public static void Apply(RequestContext ctx)
     {
