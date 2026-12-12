@@ -155,6 +155,8 @@ public sealed partial class ConfigCompiler
             Types = ResolveTypes(scope),
             DefaultType = scope.String("default_type") ?? "text/plain",
             ClientMaxBodySize = scope.Get("client_max_body_size") is { } cmbs ? NginxValues.ParseSize(cmbs) : 1024 * 1024,
+            RateLimit = CompileRateLimit(scope),
+            RealIp = Modules.RealIp.RealIpSettings.Compile(scope),
             AccessRules = ParseAccessRules(scope.GetAll("allow", "deny")),
             AuthBasic = ParseAuthBasic(scope),
             SatisfyAny = scope.Get("satisfy") is { } sat && (sat.Args[0] switch { "any" => true, "all" => false, _ => throw ConfigException.InvalidValue(sat, sat.Args[0]) }),
@@ -164,6 +166,7 @@ public sealed partial class ConfigCompiler
             Gzip = ParseGzip(scope),
             AccessLogs = ParseAccessLogs(scope),
             Proxy = ParseProxy(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
+            ProxyCache = ParseProxyCache(scope),
             ServerTokens = scope.String("server_tokens") ?? "on",
             Etag = scope.Flag("etag", true),
             IfModifiedSince = scope.String("if_modified_since") switch
@@ -315,7 +318,7 @@ public sealed partial class ConfigCompiler
             {
                 rules.Add(new AccessRule(allow, new IPNetwork(ip, ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128), false));
             }
-            else if (value.Contains('/', StringComparison.Ordinal) && TryParseLooseNetwork(value, out var loose))
+            else if (value.Contains('/', StringComparison.Ordinal) && IpLiteral.TryParseLooseNetwork(value, out var loose))
             {
                 rules.Add(new AccessRule(allow, loose, false));
             }
@@ -326,32 +329,6 @@ public sealed partial class ConfigCompiler
         }
 
         return [.. rules];
-    }
-
-    /// <summary>nginx accepts CIDRs with host bits set (<c>192.168.1.1/24</c>) and warns; mask them off.</summary>
-    private static bool TryParseLooseNetwork(string value, out IPNetwork network)
-    {
-        network = default;
-        var parts = value.Split('/');
-        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var ip) || !int.TryParse(parts[1], out var bits))
-        {
-            return false;
-        }
-
-        var bytes = ip.GetAddressBytes();
-        if (bits < 0 || bits > bytes.Length * 8)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < bytes.Length; i++)
-        {
-            var keep = Math.Clamp(bits - (i * 8), 0, 8);
-            bytes[i] &= (byte)(0xFF << (8 - keep));
-        }
-
-        network = new IPNetwork(new IPAddress(bytes), bits);
-        return true;
     }
 
     private AuthBasicSettings? ParseAuthBasic(Scope scope)
@@ -598,6 +575,7 @@ public sealed partial class ConfigCompiler
             PassRequestBody = scope.Flag("proxy_pass_request_body", true),
             Buffering = scope.Flag("proxy_buffering", true),
             RequestBuffering = scope.Flag("proxy_request_buffering", true),
+            ClientBodyTimeout = scope.Get("client_body_timeout") is { } bt ? NginxValues.ParseTime(bt) : TimeSpan.FromSeconds(60),
             IgnoreClientAbort = scope.Flag("proxy_ignore_client_abort", false),
             SslVerify = scope.Flag("proxy_ssl_verify", false),
             SetBody = scope.Get("proxy_set_body") is { } sb ? ComplexValue.Parse(sb.Args[0], _variables) : null,

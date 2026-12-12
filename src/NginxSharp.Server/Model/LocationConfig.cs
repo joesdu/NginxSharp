@@ -113,6 +113,10 @@ public sealed class LocationConfig
 
     public long ClientMaxBodySize { get; init; } = 1024 * 1024;
 
+    internal Modules.RateLimitSettings? RateLimit { get; init; }
+
+    internal Modules.RealIp.RealIpSettings? RealIp { get; init; }
+
     public AccessRule[] AccessRules { get; init; } = [];
 
     public AuthBasicSettings? AuthBasic { get; init; }
@@ -130,6 +134,8 @@ public sealed class LocationConfig
     public AccessLogTarget[] AccessLogs { get; init; } = [];
 
     public ProxySettings? Proxy { get; init; }
+
+    internal Modules.Proxy.ProxyCacheSettings? ProxyCache { get; init; }
 
     public string ServerTokens { get; init; } = "on";
 

@@ -115,10 +115,21 @@ public class ParserTests
         Assert.Equal(message, ex.Detail);
     }
 
+    [Theory]
+    [InlineData("limit_conn concurrent 2;")]
+    [InlineData("auth_request /auth;")]
+    [InlineData("proxy_cache_background_update on;")]
+    public void RejectsUnsupportedPoliciesInsteadOfIgnoringThem(string policy)
+    {
+        var root = ConfigLoader.ParseText("http { " + policy + " }");
+        var error = Assert.Throws<ConfigException>(() => ConfigValidator.Validate(root, []));
+        Assert.Contains("cannot be safely ignored", error.Detail, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void UnsupportedDirectivesProduceWarnings()
     {
-        var root = ConfigLoader.ParseText("http { limit_req_zone $binary_remote_addr zone=one:10m rate=1r/s; }");
+        var root = ConfigLoader.ParseText("http { limit_rate 1m; }");
         List<ConfigDiagnostic> diagnostics = [];
         ConfigValidator.Validate(root, diagnostics);
         var warning = Assert.Single(diagnostics);

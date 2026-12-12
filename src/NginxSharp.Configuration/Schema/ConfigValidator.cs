@@ -45,6 +45,13 @@ public static class ConfigValidator
 
             if (spec.Support == DirectiveSupport.Unsupported)
             {
+                if (d.Name.StartsWith("proxy_cache", StringComparison.Ordinal) ||
+                    d.Name.StartsWith("limit_conn", StringComparison.Ordinal) ||
+                    d.Name is "proxy_no_cache" or "ssl_verify_client" or "auth_request" or "auth_request_set" or "secure_link" or "secure_link_md5")
+                {
+                    throw new ConfigException($"\"{d.Name}\" directive is not supported and cannot be safely ignored", d);
+                }
+
                 diagnostics.Add(new ConfigDiagnostic(DiagnosticLevel.Warn, $"\"{d.Name}\" directive is not supported by NginxSharp yet and is ignored", d.Location));
             }
 

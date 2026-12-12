@@ -1,9 +1,11 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.WebUtilities;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Pipeline;
@@ -51,7 +53,7 @@ public static class ProxyHandler
         var body = await PrepareBodyAsync(ctx, p);
         var tried = new HashSet<UpstreamPeer>();
         var started = Stopwatch.GetTimestamp();
-        var maxTries = p.NextUpstreamTries > 0 ? p.NextUpstreamTries : int.MaxValue;
+        var maxTries = p.NextUpstreamTries > 0 ? Math.Min(p.NextUpstreamTries, target.Upstream.PeerCount) : target.Upstream.PeerCount;
         List<string> addrs = [];
         List<string> statuses = [];
         List<string> times = [];
@@ -73,9 +75,9 @@ public static class ProxyHandler
             addrs.Add(peer.Address);
             var attemptStart = Stopwatch.GetTimestamp();
             List<string> connectTimes = [];
-            using var request = BuildRequest(ctx, p, target, peer, method, pathAndQuery, body, upgrade, t => connectTimes.Add(Seconds(t)));
             using var cts = p.IgnoreClientAbort ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
-            cts.CancelAfter(p.ReadTimeout + p.ConnectTimeout);
+            using var request = BuildRequest(ctx, p, target, peer, method, pathAndQuery, body, upgrade, t => connectTimes.Add(Seconds(t)), cts);
+            cts.CancelAfter(p.ReadTimeout);
 
             HttpResponseMessage? response = null;
             NextUpstreamConditions? failure = null;
@@ -85,7 +87,12 @@ public static class ProxyHandler
                 response = await ctx.Config.Clients.Get(p.SslVerify).SendAsync(request, cts.Token);
                 cts.CancelAfter(Timeout.Infinite);
             }
-            catch (OperationCanceledException) when (ctx.Aborted && !p.IgnoreClientAbort)
+            catch (Exception ex) when (ex.GetBaseException() is BadHttpRequestException)
+            {
+                peer.Release(false);
+                return new Finish(((BadHttpRequestException)ex.GetBaseException()).StatusCode);
+            }
+            catch (Exception ex) when (ctx.Aborted && !p.IgnoreClientAbort && ex is OperationCanceledException or IOException or HttpRequestException)
             {
                 peer.Release(false);
                 ctx.Status = 499;
@@ -93,10 +100,10 @@ public static class ProxyHandler
             }
             catch (Exception ex) when (ex is HttpRequestException or TimeoutException or OperationCanceledException or IOException)
             {
-                var timeout = ex is TimeoutException or OperationCanceledException || ex.InnerException is TimeoutException;
+                var timeout = ex is TimeoutException or OperationCanceledException || ex.GetBaseException() is TimeoutException;
                 failure = timeout ? NextUpstreamConditions.Timeout : NextUpstreamConditions.Error;
                 failureMessage = timeout
-                    ? "upstream timed out (110: Connection timed out) while connecting to upstream"
+                    ? "upstream timed out while sending request or waiting for upstream headers"
                     : $"connect() failed ({Describe(ex)}) while connecting to upstream";
             }
 
@@ -138,10 +145,7 @@ public static class ProxyHandler
             {
                 ctx.UpstreamResponseTime = string.Join(", ", times.Take(times.Count - 1).Append(Seconds(Stopwatch.GetElapsedTime(attemptStart))));
                 peer.Release(false);
-                if (status != 101)
-                {
-                    response.Dispose();
-                }
+                response.Dispose();
             }
         }
     }
@@ -250,18 +254,19 @@ public static class ProxyHandler
             return new RequestBody(false, true, null, null, null);
         }
 
-        if (!p.RequestBuffering)
+        // HTTP/1.0 has no chunked framing for an unknown-length upload.
+        if (!p.RequestBuffering && (request.ContentLength.HasValue || p.HttpVersion >= HttpVersion.Version11))
         {
             return new RequestBody(true, false, request.Body, null, request.ContentLength);
         }
 
         request.EnableBuffering(64 * 1024, ctx.Location.ClientMaxBodySize > 0 ? ctx.Location.ClientMaxBodySize : long.MaxValue);
-        await request.Body.CopyToAsync(Stream.Null, ctx.Http.RequestAborted);
+        await TransferAsync(request.Body, Stream.Null, p.ClientBodyTimeout, Timeout.InfiniteTimeSpan, ctx.Http.RequestAborted, clientUpload: true);
         request.Body.Position = 0;
         return new RequestBody(true, true, request.Body, null, request.Body.Length);
     }
 
-    private static HttpRequestMessage BuildRequest(RequestContext ctx, ProxySettings p, ProxyTarget target, UpstreamPeer peer, string method, string pathAndQuery, RequestBody body, bool upgrade, Action<TimeSpan> connected)
+    private static HttpRequestMessage BuildRequest(RequestContext ctx, ProxySettings p, ProxyTarget target, UpstreamPeer peer, string method, string pathAndQuery, RequestBody body, bool upgrade, Action<TimeSpan> connected, CancellationTokenSource deadline)
     {
         var request = new HttpRequestMessage(new HttpMethod(method), new Uri($"{target.Scheme}://{peer.Address}{pathAndQuery}"))
         {
@@ -273,24 +278,12 @@ public static class ProxyHandler
 
         if (body.Present)
         {
-            if (body.Fixed is not null)
+            if (body.Replayable && body.Stream is not null)
             {
-                request.Content = new StringContent(body.Fixed);
-                request.Content.Headers.ContentType = null;
+                body.Stream.Position = 0;
             }
-            else
-            {
-                if (body.Replayable)
-                {
-                    body.Stream!.Position = 0;
-                }
 
-                request.Content = new StreamContent(new NonDisposingStream(body.Stream!));
-                if (body.Length is { } len)
-                {
-                    request.Content.Headers.ContentLength = len;
-                }
-            }
+            request.Content = new UploadContent(body, p, deadline);
         }
 
         var overridden = new HashSet<string>(p.SetHeaders.Select(h => h.Name), StringComparer.OrdinalIgnoreCase);
@@ -310,7 +303,9 @@ public static class ProxyHandler
         foreach (var (name, valueTemplate) in p.SetHeaders)
         {
             var value = valueTemplate.Evaluate(ctx);
-            if (value.Length == 0)
+            // Derive framing from the outgoing body, not client-controlled header values.
+            if (value.Length == 0 || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -379,7 +374,7 @@ public static class ProxyHandler
 
         if (status == 101 && upgrade)
         {
-            await TunnelAsync(ctx, upstream);
+            await TunnelAsync(ctx, upstream, p);
             return Handled.Instance;
         }
 
@@ -390,59 +385,48 @@ public static class ProxyHandler
 
         var token = p.IgnoreClientAbort ? CancellationToken.None : ctx.Http.RequestAborted;
         await using var source = await upstream.Content.ReadAsStreamAsync(token);
-        var flushEach = !p.Buffering || (response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) ?? false);
-        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+        var streaming = !p.Buffering ||
+            string.Equals(upstream.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase) ||
+            (upstream.Headers.TryGetValues("X-Accel-Buffering", out var values) && values.Contains("no", StringComparer.OrdinalIgnoreCase));
         try
         {
-            while (true)
+            if (!streaming)
             {
-                int read;
-                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                // Hold a bounded prefix before committing headers, then switch to backpressured streaming.
+                const int limit = 1024 * 1024;
+                await using var spool = new FileBufferingReadStream(source, 64 * 1024, limit, Path.GetTempPath);
+                await TransferAsync(spool, Stream.Null, p.ReadTimeout, Timeout.InfiniteTimeSpan, token, limit: limit);
+                spool.Position = 0;
+                await TransferAsync(spool, response.Body, Timeout.InfiniteTimeSpan, ctx.Location.SendTimeout, token, limit: spool.Length);
+                if (spool.Length < limit)
                 {
-                    readCts.CancelAfter(p.ReadTimeout);
-                    try
-                    {
-                        read = await source.ReadAsync(buffer, readCts.Token);
-                    }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                    {
-                        ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, "upstream timed out (110: Connection timed out) while reading upstream", ctx);
-                        ctx.Http.Abort();
-                        return Handled.Instance;
-                    }
-                    catch (Exception ex) when (ex is IOException or HttpRequestException)
-                    {
-                        ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, "upstream prematurely closed connection while reading upstream", ctx);
-                        ctx.Http.Abort();
-                        return Handled.Instance;
-                    }
-                }
-
-                if (read == 0)
-                {
-                    break;
-                }
-
-                if (ctx.Aborted && !p.IgnoreClientAbort)
-                {
-                    ctx.Status = 499;
                     return Handled.Instance;
                 }
-
-                await response.Body.WriteAsync(buffer.AsMemory(0, read), token);
-                if (flushEach)
-                {
-                    await response.Body.FlushAsync(token);
-                }
             }
+
+            using var flush = CancellationTokenSource.CreateLinkedTokenSource(token);
+            flush.CancelAfter(ctx.Location.SendTimeout);
+            await response.Body.FlushAsync(flush.Token);
+            flush.CancelAfter(Timeout.Infinite);
+            await TransferAsync(source, response.Body, p.ReadTimeout, ctx.Location.SendTimeout, token, flushEach: true);
         }
-        catch (OperationCanceledException) when (ctx.Aborted)
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
         {
-            ctx.Status = 499;
-        }
-        finally
-        {
-            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            if (ctx.Aborted)
+            {
+                ctx.Status = 499;
+                return Handled.Instance;
+            }
+
+            var timeout = ex is OperationCanceledException;
+            ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, timeout ? "proxy response timed out" : "proxy response transfer failed", ctx);
+            if (!response.HasStarted)
+            {
+                response.Clear();
+                return new Finish(timeout ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway);
+            }
+
+            ctx.Http.Abort();
         }
 
         return Handled.Instance;
@@ -529,14 +513,14 @@ public static class ProxyHandler
 
     public static string DefaultRedirectPrefix(ProxyTarget target) => $"{target.Scheme}://{target.ProxyHost}{target.Uri ?? "/"}";
 
-    private static async Task TunnelAsync(RequestContext ctx, HttpResponseMessage upstream)
+    private static async Task TunnelAsync(RequestContext ctx, HttpResponseMessage upstream, ProxySettings p)
     {
         var feature = ctx.Http.Features.Get<IHttpUpgradeFeature>()!;
         await using var upstreamStream = await upstream.Content.ReadAsStreamAsync();
         await using var clientStream = await feature.UpgradeAsync();
-        using var cts = new CancellationTokenSource();
-        var a = Pump(clientStream, upstreamStream, cts.Token);
-        var b = Pump(upstreamStream, clientStream, cts.Token);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
+        var a = TransferAsync(clientStream, upstreamStream, Timeout.InfiniteTimeSpan, p.SendTimeout, cts.Token);
+        var b = TransferAsync(upstreamStream, clientStream, p.ReadTimeout, ctx.Location.SendTimeout, cts.Token);
         await Task.WhenAny(a, b);
         await cts.CancelAsync();
         try
@@ -546,51 +530,71 @@ public static class ProxyHandler
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
         }
+    }
 
-        upstream.Dispose();
-
-        static async Task Pump(Stream from, Stream to, CancellationToken token)
+    private static async Task TransferAsync(Stream from, Stream to, TimeSpan readTimeout, TimeSpan writeTimeout,
+        CancellationToken token, bool clientUpload = false, bool flushEach = false, long limit = long.MaxValue)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            try
+            while (limit > 0)
             {
-                await from.CopyToAsync(to, 16 * 1024, token);
+                idle.CancelAfter(readTimeout);
+                int read;
+                try
+                {
+                    read = await from.ReadAsync(buffer.AsMemory(0, (int)Math.Min(limit, buffer.Length)), idle.Token);
+                }
+                catch (OperationCanceledException) when (clientUpload && !token.IsCancellationRequested)
+                {
+                    throw new BadHttpRequestException("client body timed out", StatusCodes.Status408RequestTimeout);
+                }
+
+                if (read == 0)
+                {
+                    break;
+                }
+
+                limit -= read;
+                idle.CancelAfter(writeTimeout);
+                await to.WriteAsync(buffer.AsMemory(0, read), idle.Token);
+                if (flushEach)
+                {
+                    idle.CancelAfter(writeTimeout);
+                    await to.FlushAsync(idle.Token);
+                }
             }
-            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
-            {
-            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
-    private sealed class NonDisposingStream(Stream inner) : Stream
+    // Borrow the request stream so disposing a failed attempt does not close it for retries.
+    private sealed class UploadContent(RequestBody body, ProxySettings settings, CancellationTokenSource deadline) : HttpContent
     {
-        public override bool CanRead => inner.CanRead;
+        private readonly byte[]? _fixed = body.Fixed is null ? null : System.Text.Encoding.UTF8.GetBytes(body.Fixed);
 
-        public override bool CanSeek => inner.CanSeek;
-
-        public override bool CanWrite => false;
-
-        public override long Length => inner.Length;
-
-        public override long Position
+        protected override bool TryComputeLength(out long length)
         {
-            get => inner.Position;
-            set => inner.Position = value;
+            length = _fixed?.LongLength ?? body.Length ?? -1;
+            return length >= 0;
         }
 
-        public override void Flush()
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, deadline.Token);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken token)
         {
+            deadline.CancelAfter(Timeout.Infinite);
+            using var fixedBody = _fixed is null ? null : new MemoryStream(_fixed);
+            await TransferAsync(fixedBody ?? body.Stream!, stream,
+                body.Replayable ? Timeout.InfiniteTimeSpan : settings.ClientBodyTimeout,
+                settings.SendTimeout, token, clientUpload: !body.Replayable, flushEach: !body.Replayable);
+            deadline.CancelAfter(settings.ReadTimeout);
         }
-
-        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.ReadAsync(buffer, offset, count, cancellationToken);
-
-        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

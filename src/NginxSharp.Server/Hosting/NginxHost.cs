@@ -17,6 +17,8 @@ namespace NginxSharp.Server.Hosting;
 /// <summary>A socket Kestrel binds, derived from the <c>listen</c> directives.</summary>
 public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, bool Ssl, bool Http2, SslProtocols Protocols)
 {
+    public bool ProxyProtocol { get; init; }
+
     public override string ToString() => UnixPath is not null ? $"unix:{UnixPath}" : $"{Model.ListenOptions.FormatAddress(Address ?? IPAddress.Any)}:{Port}";
 }
 
@@ -164,7 +166,10 @@ public sealed class NginxHost : IAsyncDisposable
         List<Binding> result = [];
         foreach (var unix in groups.Where(g => g.Listen.UnixPath is not null))
         {
-            result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2, Protocols(unix)));
+            result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2, Protocols(unix))
+            {
+                ProxyProtocol = unix.Listen.ProxyProtocol,
+            });
         }
 
         foreach (var byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => g.Listen.Port).OrderBy(g => g.Key))
@@ -177,13 +182,19 @@ public sealed class NginxHost : IAsyncDisposable
             var protocols = list.Where(g => g.Listen.Ssl).Select(Protocols).FirstOrDefault(SslProtocols.Tls12 | SslProtocols.Tls13);
             if (v6Any is not null || v4Any is not null)
             {
-                result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key, null, ssl, h2, protocols));
+                result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key, null, ssl, h2, protocols)
+                {
+                    ProxyProtocol = list.Any(g => g.Listen.ProxyProtocol),
+                });
                 continue;
             }
 
             foreach (var g in list)
             {
-                result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), Protocols(g)));
+                result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), Protocols(g))
+                {
+                    ProxyProtocol = g.Listen.ProxyProtocol,
+                });
             }
         }
 
@@ -221,6 +232,18 @@ public sealed class NginxHost : IAsyncDisposable
                 void Configure(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listen)
                 {
                     listen.Protocols = binding.Ssl && binding.Http2 ? HttpProtocols.Http1AndHttp2 : HttpProtocols.Http1;
+                    if (binding.ProxyProtocol)
+                    {
+                        // A wildcard socket can serve both plain and PROXY addresses, even after a hot reload.
+                        listen.Use(next => connection =>
+                        {
+                            var current = Current.Http;
+                            return current is not null && FindGroup(current, connection.LocalEndPoint, binding)?.Listen.ProxyProtocol == true
+                                ? ProxyProtocol.AcceptAsync(connection, next, current.ClientHeaderTimeout)
+                                : next(connection);
+                        });
+                    }
+
                     if (binding.Ssl)
                     {
                         listen.UseHttps(new HttpsConnectionAdapterOptions
@@ -255,21 +278,20 @@ public sealed class NginxHost : IAsyncDisposable
         _bindings = bindings;
     }
 
-    private X509Certificate2? SelectCertificate(System.Net.EndPoint? local, Binding binding, string? sni)
+    private static Routing.ListenGroup? FindGroup(HttpConfig http, EndPoint? local, Binding binding)
     {
-        var http = _holder!.Current.Http;
-        if (http is null)
-        {
-            return null;
-        }
-
         var ip = (local as IPEndPoint)?.Address ?? IPAddress.Any;
         if (ip.IsIPv4MappedToIPv6)
         {
             ip = ip.MapToIPv4();
         }
 
-        var group = http.FindGroup(ip, (local as IPEndPoint)?.Port ?? binding.Port, binding.UnixPath);
+        return http.FindGroup(ip, (local as IPEndPoint)?.Port ?? binding.Port, binding.UnixPath);
+    }
+
+    private X509Certificate2? SelectCertificate(EndPoint? local, Binding binding, string? sni)
+    {
+        var group = Current.Http is { } http ? FindGroup(http, local, binding) : null;
         if (group is null)
         {
             return null;

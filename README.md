@@ -5,7 +5,7 @@
 
 NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法的 Web 服务器。它面向无法安装原生 nginx、需要纯 .NET 部署，或希望在 Windows 与 Linux 上复用现有 `nginx.conf` 的场景。
 
-> 当前版本为早期开发版本（0.1.0）。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
+> 当前版本为早期开发版本（0.1.1）。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
 
 [English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [开发计划](docs/ROADMAP.md)
 
@@ -20,7 +20,7 @@ NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法�
 - TLS/SNI、HTTP/2、多监听、热重载、日志和命名管道控制通道
 - 单元测试与真实 Kestrel 集成测试
 
-已识别但尚未实现的指令会按兼容策略告警并忽略；未知指令会使配置检查失败。详见 [开发计划](docs/ROADMAP.md)。
+未知指令和不支持的关键策略（如 `auth_request`、`limit_conn`、部分缓存策略）会使配置检查失败。其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。
 
 ## 快速开始
 

@@ -1,0 +1,129 @@
+using NginxSharp.Configuration;
+using NginxSharp.Configuration.Syntax;
+using NginxSharp.Server.Modules.Proxy;
+using NginxSharp.Server.Util;
+using NginxSharp.Server.Variables;
+
+namespace NginxSharp.Server.Compilation;
+
+public sealed partial class ConfigCompiler
+{
+    private readonly Dictionary<string, ProxyCacheZone> _proxyCaches = new(StringComparer.Ordinal);
+
+    private void CompileProxyCaches(Scope http)
+    {
+        HashSet<string> paths = new(StringComparer.Ordinal);
+        foreach (var d in http.Block.All("proxy_cache_path"))
+        {
+            // Memory only: the path identifies a zone, never a filesystem destination.
+            if (string.IsNullOrWhiteSpace(d.Args[0]) || d.Args[0].Contains('$') || !paths.Add(d.Args[0]))
+            {
+                throw ConfigException.InvalidValue(d, d.Args[0]);
+            }
+
+            string? name = null;
+            long keys = 0;
+            long? max = null;
+            TimeSpan? inactive = null;
+            foreach (var option in d.Args.Skip(1))
+            {
+                switch (option.Split('='))
+                {
+                    case ["keys_zone", var zone] when name is null && zone.Split(':') is [var id, var size] &&
+                        id.Length > 0 && id != "off" && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'):
+                        name = id;
+                        keys = CacheSize(d, size);
+                        break;
+                    case ["max_size", var limit] when max is null:
+                        max = CacheSize(d, limit);
+                        break;
+                    case ["inactive", var time] when inactive is null:
+                        inactive = CacheTime(d, time);
+                        break;
+                    default:
+                        throw ConfigException.InvalidValue(d, option);
+                }
+            }
+
+            if (name is null || !_proxyCaches.TryAdd(name, new ProxyCacheZone(keys, max ?? keys, inactive ?? TimeSpan.FromMinutes(10))))
+            {
+                throw new ConfigException("missing or duplicate proxy cache keys_zone", d);
+            }
+        }
+
+        _ = ParseProxyCache(http);
+    }
+
+    private static long CacheSize(Directive d, string value) =>
+        value.Length <= 13 && NginxValues.TryParseSize(value, out var bytes) && bytes > 0 && bytes <= 1L << 40
+            ? bytes : throw ConfigException.InvalidValue(d, value);
+
+    private static TimeSpan CacheTime(Directive d, string value)
+    {
+        try
+        {
+            if (NginxValues.TryParseTime(value, out var time) && time > TimeSpan.Zero && time <= TimeSpan.FromDays(365))
+            {
+                return time;
+            }
+        }
+        catch (OverflowException)
+        {
+            // Report oversized durations as configuration errors too.
+        }
+
+        throw ConfigException.InvalidValue(d, value);
+    }
+
+    private ProxyCacheSettings? ParseProxyCache(Scope scope)
+    {
+        foreach (var name in (string[])["proxy_cache", "proxy_cache_valid", "proxy_cache_key"])
+        {
+            if (scope.Block.All(name).Skip(1).FirstOrDefault() is { } duplicate)
+            {
+                throw ConfigException.Duplicate(duplicate);
+            }
+        }
+
+        var ttl = TimeSpan.Zero;
+        if (scope.Get("proxy_cache_valid") is { } valid)
+        {
+            if (valid.Args is not ([_] or ["200", _]))
+            {
+                throw ConfigException.InvalidValue(valid, valid.Args[0]);
+            }
+
+            ttl = CacheTime(valid, valid.Args[^1]);
+        }
+
+        ComplexValue Expression(Directive d, string text)
+        {
+            var value = ComplexValue.Parse(text, _variables);
+            foreach (var variable in value.VariableNames)
+            {
+                if (!VariableRegistry.IsBuiltin(variable) && !_variables.IsMap(variable) &&
+                    !variable.StartsWith("http_", StringComparison.Ordinal) && !variable.StartsWith("arg_", StringComparison.Ordinal) &&
+                    !variable.StartsWith("cookie_", StringComparison.Ordinal) &&
+                    !(d.Name == "proxy_no_cache" && variable.StartsWith("upstream_http_", StringComparison.Ordinal)))
+                {
+                    throw new ConfigException($"unknown \"{variable}\" variable", d);
+                }
+            }
+
+            return value;
+        }
+
+        ComplexValue[] Conditions(string name) => scope.GetAll(name).SelectMany(d => d.Args.Select(a => Expression(d, a))).ToArray();
+        var key = scope.Get("proxy_cache_key") is { } k ? Expression(k, k.Args[0]) : null;
+        var bypass = Conditions("proxy_cache_bypass");
+        var noCache = Conditions("proxy_no_cache");
+        if (scope.Get("proxy_cache") is not { } cache || cache.Args[0] == "off")
+        {
+            return null;
+        }
+
+        return _proxyCaches.TryGetValue(cache.Args[0], out var zone)
+            ? new ProxyCacheSettings(zone, ttl, key, bypass, noCache)
+            : throw new ConfigException($"\"proxy_cache\" zone \"{cache.Args[0]}\" is unknown", cache);
+    }
+}

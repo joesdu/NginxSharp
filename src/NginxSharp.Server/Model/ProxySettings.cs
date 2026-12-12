@@ -66,6 +66,8 @@ public sealed class ProxySettings
 
     public bool RequestBuffering { get; init; } = true;
 
+    public TimeSpan ClientBodyTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
     public bool IgnoreClientAbort { get; init; }
 
     public bool SslVerify { get; init; }

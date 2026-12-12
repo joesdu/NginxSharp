@@ -5,7 +5,7 @@
 
 NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-style configuration. It is intended for environments where native nginx cannot be installed, for pure-.NET deployments, and for reusing existing `nginx.conf` files on Windows or Linux.
 
-> This is an early development release (0.1.0). It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
+> This is an early development release (0.1.1). It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
 
 [中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Roadmap](docs/ROADMAP.md)
 
@@ -20,7 +20,7 @@ NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-s
 - TLS/SNI, HTTP/2, multiple listeners, reloads, logging, and a named-pipe control channel
 - Unit tests and real Kestrel integration tests
 
-Known but unsupported directives are warned about and ignored according to the compatibility policy. Unknown directives fail configuration testing. See the [roadmap](docs/ROADMAP.md).
+Unknown directives and unsupported critical policies such as `auth_request`, `limit_conn` and some cache options fail configuration testing. Other compatibility directives may only warn or have no effect. Passing `-t` does not establish production parity. See the [operations manual](docs/OPERATIONS.md).
 
 ## Quick start
 

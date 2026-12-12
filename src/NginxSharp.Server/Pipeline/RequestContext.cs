@@ -25,7 +25,9 @@ public sealed class RequestContext
         Args = q >= 0 ? RequestUri[(q + 1)..] : null;
         Uri = UriNormalizer.Normalize(q >= 0 ? RequestUri[..q] : RequestUri, mergeSlashes: true) ?? "";
         UriValid = Uri.Length > 0;
-        RemoteAddress = Normalize(http.Connection.RemoteIpAddress) ?? IPAddress.Loopback;
+        OriginalRemoteAddress = RemoteAddress = Normalize(http.Connection.RemoteIpAddress) ?? IPAddress.Loopback;
+        OriginalRemotePort = RemotePort = http.Connection.RemotePort;
+        ProxySource = Hosting.ProxyProtocol.GetSource(http);
         LocalAddress = Normalize(http.Connection.LocalIpAddress) ?? IPAddress.Loopback;
     }
 
@@ -54,7 +56,17 @@ public sealed class RequestContext
 
     public string Method { get; set; } = "";
 
-    public IPAddress RemoteAddress { get; }
+    public IPAddress OriginalRemoteAddress { get; }
+
+    public int OriginalRemotePort { get; }
+
+    public IPEndPoint? ProxySource { get; }
+
+    public IPAddress RemoteAddress { get; internal set; }
+
+    public int RemotePort { get; internal set; }
+
+    internal int LookupDepth { get; set; }
 
     public IPAddress LocalAddress { get; }
 
@@ -65,6 +77,8 @@ public sealed class RequestContext
     public long RequestNumber { get; }
 
     public int Status { get; set; }
+
+    internal string? LimitReqStatus { get; set; }
 
     /// <summary>Status forced by <c>error_page</c> for the response produced after the internal redirect.</summary>
     public int? OverrideStatus { get; set; }

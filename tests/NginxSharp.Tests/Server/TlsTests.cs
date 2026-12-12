@@ -6,7 +6,7 @@ namespace NginxSharp.Tests.Server;
 
 public class TlsTests
 {
-    private static void WriteSelfSigned(TempDir dir, string name, string host)
+    internal static void WriteSelfSigned(TempDir dir, string name, string host)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256);

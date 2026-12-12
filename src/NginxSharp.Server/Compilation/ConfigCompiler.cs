@@ -130,18 +130,29 @@ public sealed partial class ConfigCompiler
     {
         var scope = new Scope(block, null);
 
-        foreach (var map in block.All("map"))
-        {
-            _variables.AddMap(new MapDefinition(MapDefinition.VariableName(map, map.Args[1])));
-        }
-
+        // Register the actual instances before resolving sources, including forward references.
+        List<Action> compileLookups = [];
         foreach (var map in block.All("map"))
         {
             var def = new MapDefinition(MapDefinition.VariableName(map, map.Args[1]));
-            def.Compile(map, _variables);
             _variables.AddMap(def);
+            compileLookups.Add(() => def.Compile(map, _variables));
         }
 
+        foreach (var geo in block.All("geo"))
+        {
+            var def = new GeoDefinition();
+            _variables.AddGeo(MapDefinition.VariableName(geo, geo.Args[^1]), def);
+            compileLookups.Add(() => def.Compile(geo, _variables));
+        }
+
+        foreach (var compile in compileLookups)
+        {
+            compile();
+        }
+
+        CompileRateZones(block);
+        CompileProxyCaches(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
         foreach (var lf in block.All("log_format"))
         {
@@ -404,7 +415,7 @@ public sealed partial class ConfigCompiler
             throw new ConfigException($"invalid port in \"{value}\" of the \"listen\" directive", d);
         }
 
-        bool ssl = false, http2 = false, def = false;
+        bool ssl = false, http2 = false, def = false, proxyProtocol = false;
         foreach (var arg in d.Args.Skip(1))
         {
             var key = arg.Split('=')[0];
@@ -419,7 +430,10 @@ public sealed partial class ConfigCompiler
                 case "default_server" or "default":
                     def = true;
                     break;
-                case "quic" or "proxy_protocol":
+                case "proxy_protocol" when arg == key:
+                    proxyProtocol = true;
+                    break;
+                case "quic":
                     Warn($"the \"{key}\" parameter of the \"listen\" directive is not supported and ignored", d);
                     break;
                 case "reuseport" or "deferred" or "bind" or "ipv6only" or "backlog" or "rcvbuf" or "sndbuf" or "accept_filter" or "fastopen" or "so_keepalive" or "setfib":
@@ -434,7 +448,7 @@ public sealed partial class ConfigCompiler
             address = null;
         }
 
-        return new ListenOptions(address, port, unix, ssl, http2, def);
+        return new ListenOptions(address, port, unix, ssl, http2, def) { ProxyProtocol = proxyProtocol };
     }
 
     private static IPAddress ResolveListenHost(Directive d, string host)
@@ -467,6 +481,7 @@ public sealed partial class ConfigCompiler
                     {
                         Ssl = entry.Listen.Ssl || listen.Ssl,
                         Http2 = entry.Listen.Http2 || listen.Http2,
+                        ProxyProtocol = entry.Listen.ProxyProtocol || listen.ProxyProtocol,
                     };
                 }
 

@@ -49,7 +49,7 @@ public sealed class HttpConfig
 
             if (l.IsWildcard)
             {
-                if (wildcard is null || (l.Address?.AddressFamily == local.AddressFamily))
+                if (wildcard is null || (l.Address ?? System.Net.IPAddress.Any).AddressFamily == local.AddressFamily)
                 {
                     wildcard = group;
                 }

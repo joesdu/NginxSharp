@@ -1,0 +1,109 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Primitives;
+using NginxSharp.Server.Variables;
+
+namespace NginxSharp.Server.Modules.Proxy;
+
+internal sealed record ProxyCacheSettings(ProxyCacheZone Zone, TimeSpan Valid, ComplexValue? Key,
+    ComplexValue[] Bypass, ComplexValue[] NoCache)
+{
+    public string Partition { get; } = Guid.NewGuid().ToString("N");
+}
+
+internal sealed record CachedResponse(byte[] Body, KeyValuePair<string, StringValues>[] Headers, long Started, TimeSpan Lifetime, long Size);
+
+/// <summary>One LRU per configured zone, owned by the configuration generation.</summary>
+internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inactive)
+{
+    private sealed record Entry(string Key, CachedResponse Response, long LastUsed);
+
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
+    private readonly LinkedList<Entry> _lru = new();
+    private readonly long _capacity = Math.Min(maxSize, 64 * 1024 * 1024);
+    private readonly long _countLimit = Math.Clamp(keysSize / 256, 1, 4096);
+    private long _size;
+    private long _pending;
+
+    public bool Reserve(long size)
+    {
+        lock (_gate)
+        {
+            if (_pending + size > _capacity)
+            {
+                return false;
+            }
+
+            _pending += size;
+            return true;
+        }
+    }
+
+    public void Release(long size)
+    {
+        lock (_gate)
+        {
+            _pending -= size;
+        }
+    }
+
+    public CachedResponse? Get(string key)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(key, out var node))
+            {
+                return null;
+            }
+
+            var item = node.Value;
+            var now = Stopwatch.GetTimestamp();
+            if (Stopwatch.GetElapsedTime(item.LastUsed, now) >= inactive || Stopwatch.GetElapsedTime(item.Response.Started, now) >= item.Response.Lifetime)
+            {
+                Remove(node);
+                return null;
+            }
+
+            _lru.Remove(node);
+            node.Value = item with { LastUsed = now };
+            _lru.AddFirst(node);
+            return item.Response;
+        }
+    }
+
+    public void Store(string key, CachedResponse response)
+    {
+        lock (_gate)
+        {
+            if (response.Size > _capacity || Stopwatch.GetElapsedTime(response.Started) >= response.Lifetime)
+            {
+                return;
+            }
+
+            if (_entries.TryGetValue(key, out var previous))
+            {
+                if (previous.Value.Response.Started > response.Started)
+                {
+                    return;
+                }
+
+                Remove(previous);
+            }
+
+            while (_entries.Count >= _countLimit || _size + response.Size > _capacity)
+            {
+                Remove(_lru.Last!);
+            }
+
+            _entries.Add(key, _lru.AddFirst(new Entry(key, response, Stopwatch.GetTimestamp())));
+            _size += response.Size;
+        }
+    }
+
+    private void Remove(LinkedListNode<Entry> node)
+    {
+        _entries.Remove(node.Value.Key);
+        _lru.Remove(node);
+        _size -= node.Value.Response.Size;
+    }
+}

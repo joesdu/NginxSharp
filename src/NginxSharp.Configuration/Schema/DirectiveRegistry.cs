@@ -139,7 +139,7 @@ public static class DirectiveRegistry
         Block("types", HSL, 0, 0, raw: true);
         Block("upstream", H, 1, 1);
         Block("map", H, 2, 2, raw: true);
-        Block("geo", H, 1, 2, raw: true, support: DirectiveSupport.Unsupported);
+        Block("geo", H, 1, 2, raw: true);
         Block("split_clients", H, 2, 2, raw: true, support: DirectiveSupport.Unsupported);
         Block("charset_map", H, 2, 2, raw: true, support: DirectiveSupport.Unsupported);
         Block("if", S | L, 1, More);
@@ -331,12 +331,12 @@ public static class DirectiveRegistry
         Unsupported("proxy_ssl_protocols", HSL, 1, More);
         Unsupported("proxy_ssl_ciphers", HSL, 1, 1);
         Unsupported("proxy_ssl_session_reuse", HSL, 1, 1);
-        Unsupported("proxy_cache_path", H, 2, More);
-        Unsupported("proxy_cache", HSL, 1, 1);
-        Unsupported("proxy_cache_key", HSL, 1, 1);
-        Unsupported("proxy_cache_valid", HSL, 1, More);
-        Unsupported("proxy_cache_bypass", HSL, 1, More);
-        Unsupported("proxy_no_cache", HSL, 1, More);
+        Add("proxy_cache_path", H, 2, More, repeat: true);
+        Add("proxy_cache", HSL, 1, 1);
+        Add("proxy_cache_key", HSL, 1, 1);
+        Add("proxy_cache_valid", HSL, 1, More);
+        Add("proxy_cache_bypass", HSL, 1, More, repeat: true);
+        Add("proxy_no_cache", HSL, 1, More, repeat: true);
         Unsupported("proxy_cache_use_stale", HSL, 1, More);
         Unsupported("proxy_cache_lock", HSL, 1, 1);
         Unsupported("proxy_cache_methods", HSL, 1, More);
@@ -344,18 +344,18 @@ public static class DirectiveRegistry
         Unsupported("proxy_cache_revalidate", HSL, 1, 1);
         Unsupported("proxy_cache_background_update", HSL, 1, 1);
 
-        // modules not implemented yet (M2/M3)
-        Unsupported("limit_req_zone", H, 3, 4);
-        Unsupported("limit_req", HSL, 1, 3);
-        Unsupported("limit_req_status", HSL, 1, 1);
-        Unsupported("limit_req_log_level", HSL, 1, 1);
+        Add("limit_req_zone", H, 3, 4, repeat: true);
+        Add("limit_req", HSL, 1, 3, repeat: true);
+        Add("limit_req_status", HSL, 1, 1);
+        Add("limit_req_log_level", HSL, 1, 1);
+        Flag("limit_req_dry_run", HSL);
         Unsupported("limit_conn_zone", H, 2, 2);
         Unsupported("limit_conn", HSL, 2, 2);
         Unsupported("limit_conn_status", HSL, 1, 1);
         Unsupported("limit_conn_log_level", HSL, 1, 1);
-        Unsupported("real_ip_header", HSL, 1, 1);
-        Unsupported("set_real_ip_from", HSL, 1, 1);
-        Unsupported("real_ip_recursive", HSL, 1, 1);
+        Add("real_ip_header", HSL, 1, 1);
+        Add("set_real_ip_from", HSL, 1, 1, repeat: true);
+        Flag("real_ip_recursive", HSL);
         Unsupported("fastcgi_pass", L | LIF, 1, 1);
         Unsupported("fastcgi_param", HSL, 2, 3);
         Unsupported("fastcgi_index", HSL, 1, 1);

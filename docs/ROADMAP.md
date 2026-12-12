@@ -18,9 +18,11 @@
 - [x] 日志：`error_log`（级别）、`access_log` / `log_format`（含 `off`、缓冲、`reopen`）
 
 ### M2：生产强化
-- [ ] `limit_req` / `limit_conn` / `limit_rate`
-- [ ] `real_ip`（`set_real_ip_from`、`real_ip_header`）
-- [ ] `proxy_buffering` 细粒度控制、`proxy_request_buffering`
+- [x] `limit_req`（进程内区域、突发、延迟与 dry run）
+- [ ] `limit_conn` / `limit_rate`、跨重载限流状态
+- [x] `real_ip`、PROXY protocol、`geo` CIDR 匹配
+- [x] `proxy_buffering`、`proxy_request_buffering` 开关
+- [ ] nginx 等价的缓冲区及临时文件参数
 - [ ] `ssl_client_certificate`（mTLS）、`ssl_session_*`、`ssl_ciphers` 映射
 - [ ] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
 - [ ] 主动健康检查（扩展指令，`health_check`）
@@ -41,7 +43,7 @@
 
 ## 兼容性策略
 1. **已实现**：行为与 nginx 文档一致，有测试覆盖。
-2. **已识别但未实现**（例如 `worker_processes`、`sendfile`、`tcp_nopush`）：启动时报 `[warn]` 后忽略，配置照常加载。
+2. **未实现**：`auth_request`、`limit_conn`、未支持的缓存策略等拒绝加载；其他指令可能仅告警或只接受语法。`proxy_cache` 当前仅支持有限内存缓存，不提供磁盘持久化。
 3. **未知指令**：报 `[emerg]`，`-t` 失败，与 nginx 一致。
 
 ## 已知差异

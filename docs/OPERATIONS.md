@@ -98,7 +98,48 @@ server {
 
 默认端口测试建议使用 `8080` 等高位端口；本机配置了系统代理时，测试 HTTP 客户端必须关闭代理（`UseProxy = false`）。
 
-## 7. 发布
+## 7. 边缘代理隔离验收（自 v0.1.1 起）
+
+下面只演示受控回环代理发送 PROXY 协议的情形。示例网段为文档保留地址，不是 Cloudflare 白名单。保存为独立 prefix 下的 `conf/edge.conf`，用 `nginxsharp -p <prefix> -c conf/edge.conf -t` 检查。不要在生产 prefix 共享 PID 或日志。
+
+```nginx
+error_log stderr notice;
+events {}
+http {
+    geo $proxy_protocol_addr $trusted_edge {
+        default 0;
+        192.0.2.0/24 1;
+    }
+    limit_req_zone $binary_remote_addr zone=login:1m rate=5r/m;
+    server {
+        listen 127.0.0.1:18443 proxy_protocol;
+        set_real_ip_from 127.0.0.1;
+        real_ip_header proxy_protocol;
+        if ($trusted_edge = 0) { return 403; }
+        location /login {
+            limit_req zone=login burst=2 nodelay;
+            limit_req_status 429;
+            proxy_cache off;
+            proxy_pass http://127.0.0.1:18081;
+        }
+        location /upload/ {
+            client_max_body_size 100m;
+            proxy_request_buffering off;
+            proxy_buffering off;
+            proxy_pass http://127.0.0.1:18081;
+        }
+    }
+}
+```
+
+- 只有可信代理能接触 PROXY 监听端口。v1/v2 头在 TLS 前读取；若 Xray 已终止 TLS，不要重复配置 `ssl`。普通 HTTP 客户端不能直接探测这个端口。核对 Xray 实际传来的地址是边缘节点还是用户。`$realip_remote_addr` 是连接对端，`$proxy_protocol_addr` 是代理声明的地址，`$remote_addr` 是信任规则处理后的地址。
+- 上例按 PROXY 声明地址限流。若该地址是 CDN 节点，不能据此区分用户。仅在独立核验 CDN 来源、可信上游确保覆盖客户端头后，才可改用 `real_ip_header CF-Connecting-IP`。`real_ip_recursive on` 适用于可信转发链。`geo` 支持 IPv4/IPv6 CIDR、default 和 include；不支持完整 ranges 语法。
+- 限流在 rewrite 后、访问控制前执行；`return` 提前结束的请求不会进入限流。可先用 `limit_req_dry_run on` 和 `$limit_req_status` 观察。区域为进程内状态，不跨重载共享。
+- `proxy_cache_path` 仅以路径标识内存区，支持 `keys_zone`、`max_size`、`inactive`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应，每区上限 64 MiB / 4096 条，每响应 1 MiB；不提供磁盘缓存，重载清空。登录、用户数据及流式业务应显式关闭缓存。
+- 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。响应缓冲使用 64 KiB 内存阈值，暂存至 1 MiB 后转流式；SSE 和 `X-Accel-Buffering: no` 直接流式。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size` 并预留临时目录空间，关闭缓冲时不要依赖请求重放。缓冲开关不表示全部 nginx 临时文件参数已实现。
+- 使用独立 `nginxsharp.service`，不要停用 `nginx.service`。`error_log stderr notice` 配合 systemd 的 journal 输出；为 fail2ban 单独检查 `journalmatch = _SYSTEMD_UNIT=nginxsharp.service` 和实际日志格式，或单独配置文件日志。先离线核对匹配结果和被识别的 IP，禁止在代理地址被当成用户时启用封禁。核对 Xray 单元依赖、证书权限、配置重载和回滚后再计划切流。
+
+## 8. 发布
 
 普通发布：
 

@@ -55,6 +55,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             var (server, match, regex) = group.Find(ctx.RequestHost);
             ctx.Server = server;
             ctx.Location = server.DefaultLocation;
+            ctx.Location.RealIp?.Apply(ctx);
             if (match is not null)
             {
                 ctx.SetCaptures(regex!, match);
@@ -148,6 +149,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                     ctx.Args = string.IsNullOrEmpty(redirect.Args) ? null : redirect.Args;
                     ctx.IsInternal = true;
                     ctx.Location = ctx.Server.DefaultLocation;
+                    ctx.Location.RealIp?.Apply(ctx);
                     result = await RunFromServerRewriteAsync(ctx);
                     break;
 
@@ -215,6 +217,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             }
 
             find = true;
+            ctx.Location.RealIp?.Apply(ctx);
             if (ctx.Location.Internal && !ctx.IsInternal)
             {
                 return new Finish(StatusCodes.Status404NotFound);
@@ -253,6 +256,11 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             break;
         }
 
+        if (ctx.LimitReqStatus is null && ctx.Location.RateLimit is { } limits && !await limits.AllowAsync(ctx))
+        {
+            return new Finish(limits.Status);
+        }
+
         var access = AccessModule.Check(ctx);
         if (access != 0)
         {
@@ -269,7 +277,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
         }
 
         return ctx.Location.Proxy is { } proxy
-            ? await ProxyHandler.HandleAsync(ctx, proxy)
+            ? await ProxyCacheHandler.HandleAsync(ctx, proxy)
             : await StaticFileHandler.HandleAsync(ctx);
     }
 

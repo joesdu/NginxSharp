@@ -28,6 +28,9 @@ public sealed class VariableRegistry
     ];
 
     private readonly Dictionary<string, MapDefinition> _maps = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GeoDefinition> _geos = new(StringComparer.Ordinal);
+
+    internal void AddGeo(string name, GeoDefinition geo) => _geos[name] = geo;
 
     public static bool IsBuiltin(string name) => Builtins.ContainsKey(name);
 
@@ -43,9 +46,14 @@ public sealed class VariableRegistry
             return ctx => ctx.Captures is { } c && index < c.Length ? c[index] : null;
         }
 
+        if (_geos.TryGetValue(name, out var geo))
+        {
+            return GuardLookup(geo.Evaluate);
+        }
+
         if (_maps.TryGetValue(name, out var map))
         {
-            return map.Evaluate;
+            return GuardLookup(map.Evaluate);
         }
 
         if (Builtins.TryGetValue(name, out var getter))
@@ -64,6 +72,24 @@ public sealed class VariableRegistry
 
         return ctx => ctx.GetVariable(name);
     }
+
+    private static VariableGetter GuardLookup(VariableGetter lookup) => ctx =>
+    {
+        if (ctx.LookupDepth >= 64)
+        {
+            return null;
+        }
+
+        ctx.LookupDepth++;
+        try
+        {
+            return lookup(ctx);
+        }
+        finally
+        {
+            ctx.LookupDepth--;
+        }
+    };
 
     public static string? QueryArg(string? args, string name)
     {
@@ -112,6 +138,8 @@ public sealed class VariableRegistry
     private static string TimeLocal(DateTimeOffset t) =>
         t.ToString("dd/MMM/yyyy:HH:mm:ss ", CultureInfo.InvariantCulture) + t.ToString("zzz", CultureInfo.InvariantCulture).Replace(":", "", StringComparison.Ordinal);
 
+    private static string Port(int port) => port == 0 ? "" : port.ToString(CultureInfo.InvariantCulture);
+
     private static FrozenDictionary<string, VariableGetter> CreateBuiltins()
     {
         var d = new Dictionary<string, VariableGetter>(StringComparer.Ordinal)
@@ -129,10 +157,14 @@ public sealed class VariableRegistry
             ["https"] = ctx => ctx.Request.IsHttps ? "on" : "",
             ["host"] = ctx => ctx.RequestHost ?? ctx.Server?.PrimaryName ?? "",
             ["hostname"] = _ => Environment.MachineName.ToLowerInvariant(),
+            ["limit_req_status"] = ctx => ctx.LimitReqStatus,
             ["remote_addr"] = ctx => ctx.RemoteAddress.ToString(),
-            ["realip_remote_addr"] = ctx => ctx.RemoteAddress.ToString(),
+            ["realip_remote_addr"] = ctx => ctx.OriginalRemoteAddress.ToString(),
+            ["realip_remote_port"] = ctx => Port(ctx.OriginalRemotePort),
+            ["proxy_protocol_addr"] = ctx => ctx.ProxySource?.Address.ToString(),
+            ["proxy_protocol_port"] = ctx => ctx.ProxySource is { } source ? Port(source.Port) : null,
             ["binary_remote_addr"] = ctx => string.Concat(ctx.RemoteAddress.GetAddressBytes().Select(b => (char)b)),
-            ["remote_port"] = ctx => ctx.Http.Connection.RemotePort.ToString(CultureInfo.InvariantCulture),
+            ["remote_port"] = ctx => Port(ctx.RemotePort),
             ["remote_user"] = ctx => ctx.RemoteUser,
             ["server_addr"] = ctx => ctx.LocalAddress.ToString(),
             ["server_port"] = ctx => ctx.Http.Connection.LocalPort.ToString(CultureInfo.InvariantCulture),
