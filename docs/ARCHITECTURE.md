@@ -6,7 +6,7 @@ NginxSharp 是用 .NET 11 / C# 15 写的 Web 服务器，兼容 nginx 配置。�
 
 | 原则 | 说明 |
 | --- | --- |
-| 配置兼容优先 | 词法、语法、`include`、继承规则、location 和 server_name 匹配都按 nginx 的语义实现，错误信息也沿用 nginx 的格式（`nginx: [emerg] ... in file:line`）。 |
+| 配置兼容优先 | 词法、语法、`include`、继承规则、location 和 server_name 匹配都按 nginx 的语义实现，错误信息也沿用 nginx 的格式（`nginxsharp: [emerg] ... in file:line`）。 |
 | 能用平台的就不自己造 | HTTP/1.1、HTTP/2、TLS 用 Kestrel，上游连接池用 `SocketsHttpHandler`。只有 nginx 特有的语义（阶段、变量、匹配规则）自己实现。 |
 | 编译后再执行 | 配置在加载时一次性“编译”成不可变的运行时模型（预编译正则、变量求值器、匹配表），请求路径上不再解析字符串。 |
 | 原子热重载 | 新配置先完整校验，通过后整体原子替换。校验失败就保留旧配置，与 nginx `-s reload` 的行为一致。 |
@@ -35,7 +35,7 @@ NginxSharp.slnx
 │  │   └─ Hosting/                # Kestrel 监听、TLS SNI、热重载、控制通道
 │  └─ NginxSharp.Cli/             # 可执行文件 nginxsharp（兼容 nginx 的命令行参数）
 ├─ tests/NginxSharp.Tests/        # MSTest：解析、匹配、变量、端到端 HTTP
-├─ conf/                          # nginx.conf、mime.types 默认配置
+├─ conf/                          # nginxsharp.conf、mime.types 默认配置
 └─ html/                          # index.html、50x.html
 ```
 
@@ -55,16 +55,16 @@ NginxSharp.slnx
 ### 3.1 词法与语法
 - **Lexer**：处理 `#` 注释、单双引号字符串（支持 `\"`、`\\`、`\n`、`\t` 转义）、`${var}`、`{ } ;` 分隔符，每个 token 都记录文件名和行号。
 - **Parser**：生成 `ConfigBlock`（指令列表）和 `Directive(Name, Args, Block?, Location)`，块指令与简单指令共用同一个节点类型。
-- **include**：在解析阶段原地展开。相对路径按 nginx.conf 所在目录（conf prefix）解析，支持 `*` 通配，匹配结果按文件名排序，并检测循环 include。
+- **include**：在解析阶段原地展开。相对路径按主配置文件所在目录（conf prefix）解析，支持 `*` 通配，匹配结果按文件名排序，并检测循环 include。
 - **`-g` 全局指令**：作为一段额外配置文本解析，追加到 main 上下文。
 
 ### 3.2 指令注册表（Schema）
 每条指令登记：允许的上下文（`main`、`events`、`http`、`server`、`location`、`if`、`upstream`、`limit_except` 等）、参数个数约束（`NoArgs`、`Take1`、`Take12`、`OneMore` ...）、是否块指令、实现状态（`Implemented` / `Ignored`）。
 校验器遍历 AST，输出与 nginx 一致的错误：
 ```
-nginx: [emerg] unknown directive "foo" in G:\site\conf\nginx.conf:12
-nginx: [emerg] "proxy_pass" directive is not allowed here in ...:30
-nginx: [emerg] invalid number of arguments in "listen" directive in ...:8
+nginxsharp: [emerg] unknown directive "foo" in G:\site\conf\nginx.conf:12
+nginxsharp: [emerg] "proxy_pass" directive is not allowed here in ...:30
+nginxsharp: [emerg] invalid number of arguments in "listen" directive in ...:8
 ```
 
 ## 4. 运行时模型（编译期）

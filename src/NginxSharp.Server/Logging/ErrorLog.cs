@@ -119,7 +119,7 @@ public sealed class ErrorLog : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                System.Console.Error.WriteLine($"nginx: [alert] could not open error log file: open() \"{path}\" failed ({ex.Message})");
+                System.Console.Error.WriteLine($"nginxsharp: [alert] could not open error log file: open() \"{path}\" failed ({ex.Message})");
                 _writer = System.Console.Error;
             }
         }

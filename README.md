@@ -60,7 +60,7 @@ dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o ar
 dotnet run --project src/NginxSharp.Cli -- -p .
 ```
 
-默认配置为 `conf/nginx.conf`，默认监听 `80` 端口；非管理员用户可复制配置并改用高位端口。也可以运行已构建的可执行文件：
+Linux 默认配置路径为 `/etc/nginxsharp/nginxsharp.conf`，Windows 默认使用程序启动时当前目录下的 `conf/nginxsharp.conf`；默认监听 `80` 端口。非管理员用户可复制配置并改用高位端口。也可以运行已构建的可执行文件：
 
 ```powershell
 src/NginxSharp.Cli/bin/Debug/net11.0/nginxsharp.exe -p <prefix>

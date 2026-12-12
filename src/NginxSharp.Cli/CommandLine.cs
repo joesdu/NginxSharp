@@ -126,9 +126,9 @@ internal sealed record CommandLine
           -T            : test configuration, dump it and exit
           -q            : suppress non-error messages during configuration testing
           -s signal     : send signal to a master process: stop, quit, reopen, reload
-          -p prefix     : set prefix path (default: directory of the executable)
+          -p prefix     : set prefix path (default: /etc/nginxsharp on Linux, current directory on Windows)
           -e filename   : set error log file (default: logs/error.log)
-          -c filename   : set configuration file (default: conf/nginx.conf)
+          -c filename   : set configuration file (default: nginxsharp.conf on Linux, conf/nginxsharp.conf otherwise)
           -g directives : set global directives out of configuration file
 
         """;

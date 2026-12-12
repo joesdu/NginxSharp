@@ -4,13 +4,13 @@
 
 ## 1. 目录和 prefix
 
-运行时 prefix 是配置、HTML、日志和 pid 文件的相对路径根目录。默认 prefix 为可执行文件所在目录，也可通过 `-p` 或 `NGINXSHARP_PREFIX` 指定。
+运行时 prefix 是配置、HTML、日志和 pid 文件的相对路径根目录。Linux 默认 prefix 为 `/etc/nginxsharp`，Windows 默认 prefix 为程序启动时的当前目录；也可通过 `-p` 或 `NGINXSHARP_PREFIX` 指定。Linux 默认配置文件为 prefix 下的 `nginxsharp.conf`，Windows 默认配置文件为 prefix 下的 `conf\nginxsharp.conf`。
 
 ```powershell
-nginxsharp -p C:\sites\example -c conf\nginx.conf
+nginxsharp -p C:\sites\example -c conf\nginxsharp.conf
 ```
 
-`-c` 相对于 prefix 解析；默认值是 `conf/nginx.conf`。默认静态文件目录由配置中的 `root` 决定。
+`-c` 相对于 prefix 解析；Linux 默认值是 `nginxsharp.conf`，Windows 默认值是 `conf\nginxsharp.conf`。因此 Linux 将 `/etc/nginxsharp/nginxsharp.conf` 作为默认配置，安装到该目录后可直接使用 `nginxsharp -t`、`nginxsharp -s reload` 等命令；默认静态文件目录由配置中的 `root` 决定。
 
 ### JSON 和 JSONC 配置
 

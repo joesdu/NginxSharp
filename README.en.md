@@ -60,7 +60,7 @@ From the repository root, run `dotnet run --project src\NginxSharp.Cli -- -p . -
 dotnet run --project src/NginxSharp.Cli -- -p .
 ```
 
-The default configuration is `conf/nginx.conf` and listens on port `80`. Non-administrator users should copy the configuration and choose an unprivileged port. You can also run the built executable:
+On Linux, the default configuration is `/etc/nginxsharp/nginxsharp.conf`; on Windows, it is `conf/nginxsharp.conf` under the process's current working directory. The default listener is port `80`. Non-administrator users should copy the configuration and choose an unprivileged port. You can also run the built executable:
 
 ```powershell
 src/NginxSharp.Cli/bin/Debug/net11.0/nginxsharp.exe -p <prefix>

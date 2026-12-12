@@ -13,7 +13,7 @@ try
 }
 catch (ArgumentException ex)
 {
-    Console.Error.WriteLine($"nginx: {ex.Message}");
+    Console.Error.WriteLine($"nginxsharp: {ex.Message}");
     return 1;
 }
 
@@ -31,14 +31,14 @@ if (cmd.Version)
     {
         Console.Error.WriteLine($"built with {RuntimeInformation.FrameworkDescription} ({RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture})");
         Console.Error.WriteLine("TLS SNI support enabled");
-        Console.Error.WriteLine($"configure arguments: --prefix={DefaultPrefix()} --conf-path=conf/nginx.conf --error-log-path=logs/error.log --pid-path=logs/nginx.pid --with-http_ssl_module --with-http_v2_module --with-http_gzip_static_module --with-http_auth_basic_module");
+        Console.Error.WriteLine($"configure arguments: --prefix={DefaultPrefix()} --conf-path={DefaultConfigFile()} --error-log-path=logs/error.log --pid-path=logs/nginx.pid --with-http_ssl_module --with-http_v2_module --with-http_gzip_static_module --with-http_auth_basic_module");
     }
 
     return 0;
 }
 
 string prefix = Path.GetFullPath(cmd.Prefix ?? DefaultPrefix());
-var options = new StartupOptions(prefix, cmd.ConfigFile ?? "conf/nginx.conf", cmd.GlobalDirectives, cmd.ErrorLog);
+var options = new StartupOptions(prefix, cmd.ConfigFile ?? DefaultConfigFile(), cmd.GlobalDirectives, cmd.ErrorLog);
 
 if (cmd.Test)
 {
@@ -54,16 +54,22 @@ return await RunAsync(options);
 
 static string DefaultPrefix() => Environment.GetEnvironmentVariable("NGINXSHARP_PREFIX") is { Length: > 0 } env
     ? env
-    : AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    : OperatingSystem.IsLinux()
+        ? "/etc/nginxsharp"
+        : OperatingSystem.IsWindows()
+            ? Directory.GetCurrentDirectory()
+            : AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+static string DefaultConfigFile() => OperatingSystem.IsLinux() ? "nginxsharp.conf" : "conf/nginxsharp.conf";
 
 static void PrintVersion() =>
-    Console.Error.WriteLine($"nginx version: {HeadersFilter.ProductName}/{HeadersFilter.ProductVersion} (nginx/{VariableRegistry.NginxVersion} compatible)");
+    Console.Error.WriteLine($"nginxsharp version: {HeadersFilter.ProductName}/{HeadersFilter.ProductVersion} (nginx/{VariableRegistry.NginxVersion} compatible)");
 
 static void PrintDiagnostics(IEnumerable<ConfigDiagnostic> diagnostics)
 {
     foreach (ConfigDiagnostic d in diagnostics)
     {
-        Console.Error.WriteLine($"nginx: {d}");
+        Console.Error.WriteLine($"nginxsharp: {d}");
     }
 }
 
@@ -79,8 +85,8 @@ static async Task<int> TestAsync(StartupOptions options, bool dump, bool quiet)
 
         if (!quiet || dump)
         {
-            Console.Error.WriteLine($"nginx: the configuration file {options.ConfigPath} syntax is ok");
-            Console.Error.WriteLine($"nginx: configuration file {options.ConfigPath} test is successful");
+            Console.Error.WriteLine($"nginxsharp: the configuration file {options.ConfigPath} syntax is ok");
+            Console.Error.WriteLine($"nginxsharp: configuration file {options.ConfigPath} test is successful");
         }
 
         if (dump)
@@ -92,8 +98,8 @@ static async Task<int> TestAsync(StartupOptions options, bool dump, bool quiet)
     }
     catch (ConfigException ex)
     {
-        Console.Error.WriteLine($"nginx: [emerg] {ex.Message}");
-        Console.Error.WriteLine($"nginx: configuration file {options.ConfigPath} test failed");
+        Console.Error.WriteLine($"nginxsharp: [emerg] {ex.Message}");
+        Console.Error.WriteLine($"nginxsharp: configuration file {options.ConfigPath} test failed");
         return 1;
     }
 }
@@ -112,7 +118,7 @@ static async Task<int> SignalAsync(StartupOptions options, string signal)
         string response = await ControlChannel.SendAsync(pid, signal, TimeSpan.FromSeconds(signal is "quit" ? 120 : 30));
         if (response.StartsWith("error", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine($"nginx: [error] {response}");
+            Console.Error.WriteLine($"nginxsharp: [error] {response}");
             return 1;
         }
 
@@ -120,12 +126,12 @@ static async Task<int> SignalAsync(StartupOptions options, string signal)
     }
     catch (ConfigException ex)
     {
-        Console.Error.WriteLine($"nginx: [error] {ex.Message}");
+        Console.Error.WriteLine($"nginxsharp: [error] {ex.Message}");
         return 1;
     }
     catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or IOException or UnauthorizedAccessException)
     {
-        Console.Error.WriteLine($"nginx: [error] could not send \"{signal}\" signal to the master process: {ex.Message}");
+        Console.Error.WriteLine($"nginxsharp: [error] could not send \"{signal}\" signal to the master process: {ex.Message}");
         return 1;
     }
 }
@@ -139,7 +145,7 @@ static async Task<int> RunAsync(StartupOptions options)
     }
     catch (ConfigException ex)
     {
-        Console.Error.WriteLine($"nginx: [emerg] {ex.Message}");
+        Console.Error.WriteLine($"nginxsharp: [emerg] {ex.Message}");
         return 1;
     }
 
@@ -157,7 +163,7 @@ static async Task<int> RunAsync(StartupOptions options)
     }
     catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Net.Sockets.SocketException)
     {
-        Console.Error.WriteLine($"nginx: [emerg] bind() failed ({ex.Message})");
+        Console.Error.WriteLine($"nginxsharp: [emerg] bind() failed ({ex.Message})");
         config.ErrorLog.Log(DiagnosticLevel.Emerg, $"bind() failed ({ex.Message})");
         return 1;
     }
@@ -170,7 +176,7 @@ static async Task<int> RunAsync(StartupOptions options)
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        Console.Error.WriteLine($"nginx: [emerg] open() \"{pidPath}\" failed ({ex.Message})");
+        Console.Error.WriteLine($"nginxsharp: [emerg] open() \"{pidPath}\" failed ({ex.Message})");
         return 1;
     }
 

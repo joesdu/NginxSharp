@@ -172,7 +172,7 @@ public sealed class AccessLogWriter : IAsyncDisposable
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Console.Error.WriteLine($"nginx: [alert] could not open access log: open() \"{Path}\" failed ({ex.Message})");
+                    Console.Error.WriteLine($"nginxsharp: [alert] could not open access log: open() \"{Path}\" failed ({ex.Message})");
                 }
             }
 
