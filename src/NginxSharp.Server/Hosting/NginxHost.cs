@@ -1,0 +1,343 @@
+using System.Net;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NginxSharp.Configuration;
+using NginxSharp.Server.Logging;
+using NginxSharp.Server.Model;
+using NginxSharp.Server.Pipeline;
+
+namespace NginxSharp.Server.Hosting;
+
+/// <summary>A socket Kestrel binds, derived from the <c>listen</c> directives.</summary>
+public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, bool Ssl, bool Http2, SslProtocols Protocols)
+{
+    public override string ToString() => UnixPath is not null ? $"unix:{UnixPath}" : $"{Model.ListenOptions.FormatAddress(Address ?? IPAddress.Any)}:{Port}";
+}
+
+/// <summary>Owns the Kestrel server, swaps configurations on reload and rebinds sockets when <c>listen</c> changes.</summary>
+public sealed class NginxHost : IAsyncDisposable
+{
+    private readonly Func<RuntimeConfig> _loader;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private ConfigHolder? _holder;
+    private WebApplication? _app;
+    private List<Binding> _bindings = [];
+
+    /// <param name="loader">Loads and compiles the configuration from disk (used on reload).</param>
+    public NginxHost(Func<RuntimeConfig> loader) => _loader = loader;
+
+    public RuntimeConfig Current => _holder?.Current ?? throw new InvalidOperationException("not started");
+
+    public IReadOnlyList<Binding> Bindings => _bindings;
+
+    public static ErrorLog CreateErrorLog(RuntimeConfig config) =>
+        new(config.ErrorLogs.Select(e => (e.Path, e.Level)));
+
+    public async Task StartAsync(RuntimeConfig config, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            _holder = new ConfigHolder(config);
+            await StartAppAsync(config, cancellationToken);
+            config.ErrorLog.Log(DiagnosticLevel.Notice, $"{Modules.HeadersFilter.ProductName}/{Modules.HeadersFilter.ProductVersion} started, listening on {string.Join(", ", _bindings)}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Re-reads the configuration. On failure the running configuration is kept.</summary>
+    /// <returns><see langword="null"/> on success, otherwise the error message.</returns>
+    public async Task<string?> ReloadAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var old = Current;
+            old.ErrorLog.Log(DiagnosticLevel.Notice, "signal process started: reload");
+            RuntimeConfig next;
+            try
+            {
+                next = _loader();
+                next.ErrorLog = CreateErrorLog(next);
+            }
+            catch (ConfigException ex)
+            {
+                old.ErrorLog.Log(DiagnosticLevel.Emerg, ex.Message);
+                return ex.Message;
+            }
+
+            foreach (var d in next.Diagnostics)
+            {
+                next.ErrorLog.Log(d.Level, d.Location.Line > 0 ? $"{d.Message} in {d.Location}" : d.Message);
+            }
+
+            var bindings = ComputeBindings(next);
+            if (bindings.SequenceEqual(_bindings))
+            {
+                _holder!.Current = next;
+            }
+            else
+            {
+                await StopAppAsync(old.ShutdownTimeout);
+                _holder!.Current = next;
+                try
+                {
+                    await StartAppAsync(next, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Net.Sockets.SocketException)
+                {
+                    next.ErrorLog.Log(DiagnosticLevel.Emerg, $"bind() failed ({ex.Message}), keeping the previous configuration");
+                    _holder.Current = old;
+                    await StartAppAsync(old, CancellationToken.None);
+                    await next.DisposeAsync();
+                    return ex.Message;
+                }
+            }
+
+            next.ErrorLog.Log(DiagnosticLevel.Notice, "reconfiguring");
+            _ = DisposeLaterAsync(old);
+            return null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Reopen()
+    {
+        var config = Current;
+        config.ErrorLog.Reopen();
+        config.AccessLogs.Reopen();
+        config.ErrorLog.Log(DiagnosticLevel.Notice, "reopening logs");
+    }
+
+    public async Task StopAsync(bool graceful)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var config = _holder?.Current;
+            config?.ErrorLog.Log(DiagnosticLevel.Notice, graceful ? "gracefully shutting down" : "exiting");
+            await StopAppAsync(graceful ? config?.ShutdownTimeout ?? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(1));
+            config?.ErrorLog.Log(DiagnosticLevel.Notice, "exit");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAppAsync(TimeSpan.FromSeconds(1));
+        if (_holder?.Current is { } config)
+        {
+            await config.DisposeAsync();
+        }
+
+        _gate.Dispose();
+    }
+
+    private static async Task DisposeLaterAsync(RuntimeConfig config)
+    {
+        await Task.Delay(config.ShutdownTimeout + TimeSpan.FromSeconds(5));
+        await config.DisposeAsync();
+    }
+
+    /// <summary>
+    /// Maps listen groups to sockets. As in nginx, a wildcard listen on a port absorbs specific addresses on the
+    /// same port (requests are dispatched by local address). <c>[::]</c> is dual-stack in Kestrel, so it absorbs <c>0.0.0.0</c> too.
+    /// </summary>
+    public static List<Binding> ComputeBindings(RuntimeConfig config)
+    {
+        var groups = config.Http?.ListenGroups ?? [];
+        List<Binding> result = [];
+        foreach (var unix in groups.Where(g => g.Listen.UnixPath is not null))
+        {
+            result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2, Protocols(unix)));
+        }
+
+        foreach (var byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => g.Listen.Port).OrderBy(g => g.Key))
+        {
+            var list = byPort.ToList();
+            var v6Any = list.FirstOrDefault(g => g.Listen.Address?.Equals(IPAddress.IPv6Any) == true);
+            var v4Any = list.FirstOrDefault(g => g.Listen.Address is null);
+            var ssl = list.Any(g => g.Listen.Ssl);
+            var h2 = list.Any(g => g.Listen.Http2 || g.Servers.Any(s => s.Http2));
+            var protocols = list.Where(g => g.Listen.Ssl).Select(Protocols).FirstOrDefault(SslProtocols.Tls12 | SslProtocols.Tls13);
+            if (v6Any is not null || v4Any is not null)
+            {
+                result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key, null, ssl, h2, protocols));
+                continue;
+            }
+
+            foreach (var g in list)
+            {
+                result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), Protocols(g)));
+            }
+        }
+
+        return result;
+    }
+
+    private static SslProtocols Protocols(Routing.ListenGroup g) =>
+        g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
+
+    private async Task StartAppAsync(RuntimeConfig config, CancellationToken cancellationToken)
+    {
+        var bindings = ComputeBindings(config);
+        var http = config.Http;
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = config.Paths.Prefix });
+        builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(new ErrorLogLoggerProvider(() => _holder!.Current.ErrorLog));
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.WebHost.UseKestrelCore();
+        builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.ShutdownTimeout = config.ShutdownTimeout);
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.AddServerHeader = false;
+            options.AllowSynchronousIO = false;
+            options.Limits.MaxRequestBodySize = null;
+            options.Limits.MinRequestBodyDataRate = null;
+            options.Limits.MinResponseDataRate = null;
+            if (http is not null)
+            {
+                options.Limits.KeepAliveTimeout = http.KeepAliveTimeout > TimeSpan.Zero ? http.KeepAliveTimeout : TimeSpan.FromMilliseconds(1);
+                options.Limits.RequestHeadersTimeout = http.ClientHeaderTimeout;
+            }
+
+            foreach (var binding in bindings)
+            {
+                void Configure(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listen)
+                {
+                    listen.Protocols = binding.Ssl && binding.Http2 ? HttpProtocols.Http1AndHttp2 : HttpProtocols.Http1;
+                    if (binding.Ssl)
+                    {
+                        listen.UseHttps(new HttpsConnectionAdapterOptions
+                        {
+                            SslProtocols = binding.Protocols,
+                            ServerCertificateSelector = (connection, sni) => SelectCertificate(connection?.LocalEndPoint, binding, sni),
+                        });
+                    }
+                }
+
+                if (binding.UnixPath is not null)
+                {
+                    if (File.Exists(binding.UnixPath))
+                    {
+                        File.Delete(binding.UnixPath);
+                    }
+
+                    options.ListenUnixSocket(binding.UnixPath, Configure);
+                }
+                else
+                {
+                    options.Listen(binding.Address ?? IPAddress.Any, binding.Port, Configure);
+                }
+            }
+        });
+
+        var app = builder.Build();
+        var dispatcher = new RequestDispatcher(_holder!);
+        app.Run(dispatcher.HandleAsync);
+        await app.StartAsync(cancellationToken);
+        _app = app;
+        _bindings = bindings;
+    }
+
+    private X509Certificate2? SelectCertificate(System.Net.EndPoint? local, Binding binding, string? sni)
+    {
+        var http = _holder!.Current.Http;
+        if (http is null)
+        {
+            return null;
+        }
+
+        var ip = (local as IPEndPoint)?.Address ?? IPAddress.Any;
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        var group = http.FindGroup(ip, (local as IPEndPoint)?.Port ?? binding.Port, binding.UnixPath);
+        if (group is null)
+        {
+            return null;
+        }
+
+        var (server, _, _) = group.Find(sni?.TrimEnd('.').ToLowerInvariant());
+        return server.Tls?.Certificates.FirstOrDefault()
+            ?? group.DefaultServer.Tls?.Certificates.FirstOrDefault()
+            ?? group.Servers.Select(s => s.Tls?.Certificates.FirstOrDefault()).FirstOrDefault(c => c is not null);
+    }
+
+    private async Task StopAppAsync(TimeSpan timeout)
+    {
+        var app = _app;
+        _app = null;
+        if (app is null)
+        {
+            return;
+        }
+
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            await app.StopAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        await app.DisposeAsync();
+    }
+}
+
+/// <summary>Routes Kestrel/ASP.NET Core warnings and errors to the nginx error log.</summary>
+internal sealed class ErrorLogLoggerProvider(Func<ErrorLog> log) : ILoggerProvider
+{
+    public ILogger CreateLogger(string categoryName) => new Logger(log);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class Logger(Func<ErrorLog> log) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(logLevel))
+            {
+                return;
+            }
+
+            var level = logLevel switch
+            {
+                LogLevel.Warning => DiagnosticLevel.Warn,
+                LogLevel.Error => DiagnosticLevel.Error,
+                _ => DiagnosticLevel.Crit,
+            };
+            var message = formatter(state, exception);
+            if (exception is not null)
+            {
+                message += $" ({exception.GetType().Name}: {exception.Message})";
+            }
+
+            log().Log(level, message);
+        }
+    }
+}

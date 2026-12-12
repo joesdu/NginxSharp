@@ -1,0 +1,147 @@
+using NginxSharp.Configuration.Schema;
+using NginxSharp.Configuration.Syntax;
+
+namespace NginxSharp.Configuration;
+
+/// <summary>A configuration file that took part in loading, kept for <c>nginx -T</c>.</summary>
+public sealed record ConfigSourceFile(string Path, string Content);
+
+/// <summary>The parsed and validated configuration tree.</summary>
+public sealed class ConfigDocument(string mainFile, string prefix, string confPrefix, ConfigBlock root, IReadOnlyList<ConfigSourceFile> files, IReadOnlyList<ConfigDiagnostic> diagnostics)
+{
+    public string MainFile { get; } = mainFile;
+
+    /// <summary>Server prefix (<c>-p</c>), used for relative paths such as <c>root</c> and log files.</summary>
+    public string Prefix { get; } = prefix;
+
+    /// <summary>Directory of the main config file, used for relative <c>include</c> paths.</summary>
+    public string ConfPrefix { get; } = confPrefix;
+
+    public ConfigBlock Root { get; } = root;
+
+    public IReadOnlyList<ConfigSourceFile> Files { get; } = files;
+
+    public IReadOnlyList<ConfigDiagnostic> Diagnostics { get; } = diagnostics;
+}
+
+/// <summary>Reads a configuration file, expands includes and validates it against the directive registry.</summary>
+public sealed class ConfigLoader
+{
+    private const int MaxIncludeDepth = 32;
+
+    public static ConfigDocument Load(string mainFile, string prefix, string? globalDirectives = null)
+    {
+        var fullMain = Path.GetFullPath(mainFile, prefix);
+        var confPrefix = Path.GetDirectoryName(fullMain) ?? prefix;
+        var state = new LoadState(confPrefix);
+
+        var root = state.ParseFile(fullMain, null, 0);
+        if (!string.IsNullOrWhiteSpace(globalDirectives))
+        {
+            var extra = new Parser(new Lexer(globalDirectives, "command line"), null).ParseDocument();
+            foreach (var d in extra.Directives)
+            {
+                if (root.Directives.Any(x => x.Name == d.Name) && DirectiveRegistry.TryGet(d.Name, DirectiveContext.Main, out var spec) && !spec.Repeatable)
+                {
+                    throw ConfigException.Duplicate(d);
+                }
+            }
+
+            root = new ConfigBlock([.. root.Directives, .. extra.Directives]);
+        }
+
+        List<ConfigDiagnostic> diagnostics = [];
+        ConfigValidator.Validate(root, diagnostics);
+        return new ConfigDocument(fullMain, prefix, confPrefix, root, state.Files, diagnostics);
+    }
+
+    /// <summary>Parses configuration text without touching the file system (includes are rejected).</summary>
+    public static ConfigBlock ParseText(string text, string fileName = "inline.conf") =>
+        new Parser(new Lexer(text, fileName), null).ParseDocument();
+
+    private sealed class LoadState(string confPrefix)
+    {
+        private readonly HashSet<string> _stack = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        public List<ConfigSourceFile> Files { get; } = [];
+
+        public ConfigBlock ParseFile(string path, Directive? origin, int depth)
+        {
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                var reason = ex is FileNotFoundException or DirectoryNotFoundException ? "2: No such file or directory" : ex.Message;
+                var msg = $"open() \"{path}\" failed ({reason})";
+                throw origin is null ? new ConfigException(msg) : new ConfigException(msg, origin);
+            }
+
+            if (depth > MaxIncludeDepth || !_stack.Add(path))
+            {
+                throw new ConfigException($"include recursion detected for \"{path}\"", origin?.Location ?? SourceLocation.None);
+            }
+
+            Files.Add(new ConfigSourceFile(path, text));
+            try
+            {
+                return new Parser(new Lexer(text, path), d => Include(d, depth)).ParseDocument();
+            }
+            finally
+            {
+                _stack.Remove(path);
+            }
+        }
+
+        private List<Directive> Include(Directive directive, int depth)
+        {
+            if (directive.Args.Count != 1)
+            {
+                throw ConfigException.InvalidArgs(directive);
+            }
+
+            List<Directive> result = [];
+            foreach (var file in ExpandGlob(Path.GetFullPath(directive.Args[0], confPrefix)))
+            {
+                result.AddRange(ParseFile(file, directive, depth + 1).Directives);
+            }
+
+            return result;
+        }
+
+        private static IEnumerable<string> ExpandGlob(string pattern)
+        {
+            if (pattern.IndexOfAny(['*', '?', '[']) < 0)
+            {
+                return [pattern];
+            }
+
+            var root = Path.GetPathRoot(pattern) ?? "";
+            var parts = pattern[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            IEnumerable<string> current = [root];
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var part = parts[i];
+                var last = i == parts.Length - 1;
+                current = current.SelectMany(dir =>
+                {
+                    if (part.IndexOfAny(['*', '?']) < 0)
+                    {
+                        var next = Path.Combine(dir, part);
+                        return last ? (File.Exists(next) ? [next] : []) : (Directory.Exists(next) ? [next] : (IEnumerable<string>)[]);
+                    }
+
+                    if (!Directory.Exists(dir))
+                    {
+                        return [];
+                    }
+
+                    return last ? Directory.GetFiles(dir, part) : Directory.GetDirectories(dir, part);
+                }).Order(StringComparer.Ordinal).ToList();
+            }
+            return current;
+        }
+    }
+}

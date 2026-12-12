@@ -1,0 +1,220 @@
+using System.Collections.Frozen;
+using System.Globalization;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using NginxSharp.Server.Pipeline;
+
+namespace NginxSharp.Server.Variables;
+
+/// <summary>Returns the value of a variable for the current request, or <see langword="null"/> when it is not set.</summary>
+public delegate string? VariableGetter(RequestContext ctx);
+
+/// <summary>Resolves variable names to getters at configuration load time.</summary>
+public sealed class VariableRegistry
+{
+    public const string NginxVersion = "1.27.3";
+
+    private static readonly FrozenDictionary<string, VariableGetter> Builtins = CreateBuiltins();
+
+    private static readonly (string Prefix, Func<string, VariableGetter> Factory)[] Prefixes =
+    [
+        ("http_", name => ctx => ctx.Header(name.Replace('_', '-'))),
+        ("sent_http_", name => ctx => SentHeader(ctx, name.Replace('_', '-'))),
+        ("upstream_http_", name => ctx => UpstreamHeader(ctx, name.Replace('_', '-'))),
+        ("cookie_", name => ctx => ctx.Request.Cookies.TryGetValue(name, out var v) ? v : null),
+        ("arg_", name => ctx => QueryArg(ctx.Args, name)),
+    ];
+
+    private readonly Dictionary<string, MapDefinition> _maps = new(StringComparer.Ordinal);
+
+    public static bool IsBuiltin(string name) => Builtins.ContainsKey(name);
+
+    public void AddMap(MapDefinition map) => _maps[map.Variable] = map;
+
+    public bool IsMap(string name) => _maps.ContainsKey(name);
+
+    public VariableGetter Resolve(string name)
+    {
+        if (name.Length == 1 && char.IsAsciiDigit(name[0]))
+        {
+            var index = name[0] - '0';
+            return ctx => ctx.Captures is { } c && index < c.Length ? c[index] : null;
+        }
+
+        if (_maps.TryGetValue(name, out var map))
+        {
+            return map.Evaluate;
+        }
+
+        if (Builtins.TryGetValue(name, out var getter))
+        {
+            return getter;
+        }
+
+        foreach (var (prefix, factory) in Prefixes)
+        {
+            if (name.StartsWith(prefix, StringComparison.Ordinal) && name.Length > prefix.Length)
+            {
+                var inner = factory(name[prefix.Length..]);
+                return ctx => ctx.GetVariable(name) ?? inner(ctx);
+            }
+        }
+
+        return ctx => ctx.GetVariable(name);
+    }
+
+    public static string? QueryArg(string? args, string name)
+    {
+        if (string.IsNullOrEmpty(args))
+        {
+            return null;
+        }
+
+        foreach (var pair in args.Split('&'))
+        {
+            var eq = pair.IndexOf('=', StringComparison.Ordinal);
+            var key = eq < 0 ? pair : pair[..eq];
+            if (key.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return eq < 0 ? "" : pair[(eq + 1)..];
+            }
+        }
+
+        return null;
+    }
+
+    private static string? SentHeader(RequestContext ctx, string name)
+    {
+        var v = ctx.Response.Headers[name];
+        return v.Count == 0 ? null : v.ToString();
+    }
+
+    private static string? UpstreamHeader(RequestContext ctx, string name)
+    {
+        var response = ctx.UpstreamResponse;
+        if (response is null)
+        {
+            return null;
+        }
+
+        if (response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values))
+        {
+            return string.Join(", ", values);
+        }
+
+        return null;
+    }
+
+    private static string Msec(DateTimeOffset t) => (t.ToUnixTimeMilliseconds() / 1000.0).ToString("F3", CultureInfo.InvariantCulture);
+
+    private static string TimeLocal(DateTimeOffset t) =>
+        t.ToString("dd/MMM/yyyy:HH:mm:ss ", CultureInfo.InvariantCulture) + t.ToString("zzz", CultureInfo.InvariantCulture).Replace(":", "", StringComparison.Ordinal);
+
+    private static FrozenDictionary<string, VariableGetter> CreateBuiltins()
+    {
+        var d = new Dictionary<string, VariableGetter>(StringComparer.Ordinal)
+        {
+            ["uri"] = ctx => ctx.Uri,
+            ["document_uri"] = ctx => ctx.Uri,
+            ["request_uri"] = ctx => ctx.RequestUri,
+            ["args"] = ctx => ctx.Args ?? "",
+            ["query_string"] = ctx => ctx.Args ?? "",
+            ["is_args"] = ctx => string.IsNullOrEmpty(ctx.Args) ? "" : "?",
+            ["request_method"] = ctx => ctx.Request.Method,
+            ["request"] = ctx => $"{ctx.Request.Method} {ctx.RequestUri} {ctx.Request.Protocol}",
+            ["server_protocol"] = ctx => ctx.Request.Protocol,
+            ["scheme"] = ctx => ctx.Request.IsHttps ? "https" : "http",
+            ["https"] = ctx => ctx.Request.IsHttps ? "on" : "",
+            ["host"] = ctx => ctx.RequestHost ?? ctx.Server?.PrimaryName ?? "",
+            ["hostname"] = _ => Environment.MachineName.ToLowerInvariant(),
+            ["remote_addr"] = ctx => ctx.RemoteAddress.ToString(),
+            ["realip_remote_addr"] = ctx => ctx.RemoteAddress.ToString(),
+            ["binary_remote_addr"] = ctx => string.Concat(ctx.RemoteAddress.GetAddressBytes().Select(b => (char)b)),
+            ["remote_port"] = ctx => ctx.Http.Connection.RemotePort.ToString(CultureInfo.InvariantCulture),
+            ["remote_user"] = ctx => ctx.RemoteUser,
+            ["server_addr"] = ctx => ctx.LocalAddress.ToString(),
+            ["server_port"] = ctx => ctx.Http.Connection.LocalPort.ToString(CultureInfo.InvariantCulture),
+            ["server_name"] = ctx => ctx.Server?.PrimaryName ?? "",
+            ["content_type"] = ctx => ctx.Request.ContentType,
+            ["content_length"] = ctx => ctx.Request.Headers.ContentLength?.ToString(CultureInfo.InvariantCulture),
+            ["status"] = ctx => ctx.Status.ToString("000", CultureInfo.InvariantCulture),
+            ["body_bytes_sent"] = ctx => (ctx.Body?.BytesWritten ?? 0).ToString(CultureInfo.InvariantCulture),
+            ["bytes_sent"] = ctx => ((ctx.Body?.BytesWritten ?? 0) + EstimateHeaderSize(ctx.Response)).ToString(CultureInfo.InvariantCulture),
+            ["request_length"] = ctx => (EstimateRequestSize(ctx)).ToString(CultureInfo.InvariantCulture),
+            ["request_time"] = ctx => ctx.ElapsedSeconds.ToString("F3", CultureInfo.InvariantCulture),
+            ["msec"] = _ => Msec(DateTimeOffset.UtcNow),
+            ["time_local"] = ctx => TimeLocal(ctx.StartTime),
+            ["time_iso8601"] = ctx => ctx.StartTime.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture),
+            ["connection"] = ctx => ConnectionNumber(ctx).ToString(CultureInfo.InvariantCulture),
+            ["connection_requests"] = ctx => "1",
+            ["pipe"] = _ => ".",
+            ["request_id"] = ctx => ctx.GetVariable("\0request_id") ?? NewRequestId(ctx),
+            ["nginx_version"] = _ => NginxVersion,
+            ["pid"] = _ => Environment.ProcessId.ToString(CultureInfo.InvariantCulture),
+            ["document_root"] = ctx => ctx.DocumentRoot ?? Modules.StaticFiles.StaticFileHandler.DocumentRoot(ctx),
+            ["realpath_root"] = ctx => ctx.DocumentRoot ?? Modules.StaticFiles.StaticFileHandler.DocumentRoot(ctx),
+            ["request_filename"] = ctx => ctx.RequestFilename ?? Modules.StaticFiles.StaticFileHandler.MapPath(ctx, ctx.Uri),
+            ["proxy_host"] = ctx => ctx.ProxyHost,
+            ["proxy_port"] = ctx => ctx.ProxyPort,
+            ["proxy_add_x_forwarded_for"] = ctx => ctx.Header("X-Forwarded-For") is { Length: > 0 } xff ? $"{xff}, {ctx.RemoteAddress}" : ctx.RemoteAddress.ToString(),
+            ["upstream_addr"] = ctx => ctx.UpstreamAddr,
+            ["upstream_status"] = ctx => ctx.UpstreamStatus,
+            ["upstream_response_time"] = ctx => ctx.UpstreamResponseTime,
+            ["upstream_connect_time"] = ctx => ctx.UpstreamConnectTime,
+            ["upstream_header_time"] = ctx => ctx.UpstreamHeaderTime,
+            ["limit_rate"] = _ => "0",
+            ["gzip_ratio"] = ctx => ctx.Body is { Compressed: true, UncompressedBytes: > 0 } b ? (b.UncompressedBytes / (double)Math.Max(1, b.BytesWritten)).ToString("F2", CultureInfo.InvariantCulture) : "",
+            ["http2"] = ctx => ctx.Request.Protocol == "HTTP/2" ? (ctx.Request.IsHttps ? "h2" : "h2c") : "",
+            ["ssl_protocol"] = ctx => ctx.Http.Features.Get<ITlsHandshakeFeature>()?.Protocol switch
+            {
+                null => null,
+                System.Security.Authentication.SslProtocols.Tls13 => "TLSv1.3",
+                System.Security.Authentication.SslProtocols.Tls12 => "TLSv1.2",
+                var p => p.ToString(),
+            },
+            ["ssl_cipher"] = ctx => ctx.Http.Features.Get<ITlsHandshakeFeature>()?.NegotiatedCipherSuite?.ToString(),
+            ["ssl_server_name"] = ctx => ctx.Http.Features.Get<ITlsHandshakeFeature>()?.HostName,
+            ["ssl_session_reused"] = ctx => ctx.Request.IsHttps ? "." : "",
+            ["request_body"] = _ => null,
+            ["tcpinfo_rtt"] = _ => null,
+        };
+        return d.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static string NewRequestId(RequestContext ctx)
+    {
+        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        ctx.SetVariable("\0request_id", id);
+        return id;
+    }
+
+    private static long ConnectionNumber(RequestContext ctx)
+    {
+        var id = ctx.Http.Features.Get<IHttpConnectionFeature>()?.ConnectionId ?? ctx.Http.Connection.Id;
+        return (uint)StringComparer.Ordinal.GetHashCode(id);
+    }
+
+    private static long EstimateHeaderSize(HttpResponse response)
+    {
+        long size = 17;
+        foreach (var (key, value) in response.Headers)
+        {
+            size += key.Length + 4 + value.ToString().Length;
+        }
+
+        return size;
+    }
+
+    private static long EstimateRequestSize(RequestContext ctx)
+    {
+        long size = ctx.Request.Method.Length + ctx.RequestUri.Length + ctx.Request.Protocol.Length + 4;
+        foreach (var (key, value) in ctx.Request.Headers)
+        {
+            size += key.Length + 4 + value.ToString().Length;
+        }
+
+        return size + 2 + (ctx.Request.ContentLength ?? 0);
+    }
+}

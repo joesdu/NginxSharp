@@ -1,0 +1,575 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using NginxSharp.Configuration;
+using NginxSharp.Configuration.Syntax;
+using NginxSharp.Server.Logging;
+using NginxSharp.Server.Model;
+using NginxSharp.Server.Modules.Rewrite;
+using NginxSharp.Server.Modules.StaticFiles;
+using NginxSharp.Server.Routing;
+using NginxSharp.Server.Upstreams;
+using NginxSharp.Server.Util;
+using NginxSharp.Server.Variables;
+
+namespace NginxSharp.Server.Compilation;
+
+/// <param name="OpenLogs">Open log files (false for <c>-t</c>).</param>
+/// <param name="ErrorLogOverride">Value of <c>-e</c>.</param>
+public sealed record CompileOptions(bool OpenLogs = true, string? ErrorLogOverride = null);
+
+/// <summary>Compiles a validated <see cref="ConfigDocument"/> into an immutable <see cref="RuntimeConfig"/>.</summary>
+public sealed partial class ConfigCompiler
+{
+    private readonly ConfigDocument _doc;
+    private readonly CompileOptions _options;
+    private readonly ServerPaths _paths;
+    private readonly VariableRegistry _variables = new();
+    private readonly List<ConfigDiagnostic> _diagnostics;
+    private readonly Dictionary<string, LogFormat> _logFormats = new(StringComparer.Ordinal);
+    private readonly Dictionary<Directive, MimeTypes> _mimeCache = [];
+    private readonly bool _caseInsensitive = OperatingSystem.IsWindows();
+    private AccessLogManager _accessLogs = null!;
+    private UpstreamResolver _upstreams = null!;
+
+    private ConfigCompiler(ConfigDocument doc, CompileOptions options)
+    {
+        _doc = doc;
+        _options = options;
+        _paths = new ServerPaths(doc.Prefix, doc.ConfPrefix);
+        _diagnostics = [.. doc.Diagnostics];
+    }
+
+    public static RuntimeConfig Compile(ConfigDocument doc, CompileOptions? options = null) =>
+        new ConfigCompiler(doc, options ?? new CompileOptions()).Compile();
+
+    private RuntimeConfig Compile()
+    {
+        var root = _doc.Root;
+        foreach (var name in (string[])["http", "events"])
+        {
+            if (root.All(name).Skip(1).FirstOrDefault() is { } dup)
+            {
+                throw ConfigException.Duplicate(dup);
+            }
+        }
+
+        var mainScope = new Scope(root, null);
+        var pid = _paths.Resolve(mainScope.String("pid") ?? "logs/nginx.pid");
+        var errorLogs = ParseErrorLogs(root);
+        var shutdown = root.Last("worker_shutdown_timeout") is { } wst ? NginxValues.ParseTime(wst) : TimeSpan.FromSeconds(30);
+
+        _accessLogs = new AccessLogManager(_options.OpenLogs);
+        HttpConfig? http = null;
+        try
+        {
+            http = root.First("http") is { } httpDirective ? CompileHttp(httpDirective.Block!) : null;
+            _upstreams ??= new UpstreamResolver(new Dictionary<string, UpstreamGroup>());
+        }
+        catch
+        {
+            _accessLogs.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
+
+        return new RuntimeConfig
+        {
+            Document = _doc,
+            Paths = _paths,
+            PidPath = pid,
+            ErrorLogs = errorLogs,
+            ShutdownTimeout = shutdown,
+            Http = http,
+            AccessLogs = _accessLogs,
+            Upstreams = _upstreams,
+            Diagnostics = _diagnostics,
+        };
+    }
+
+    private List<ErrorLogTarget> ParseErrorLogs(ConfigBlock root)
+    {
+        if (_options.ErrorLogOverride is { } overridePath)
+        {
+            return [new ErrorLogTarget(overridePath == "stderr" ? "stderr" : _paths.Resolve(overridePath), DiagnosticLevel.Notice)];
+        }
+
+        List<ErrorLogTarget> list = [];
+        foreach (var d in root.All("error_log"))
+        {
+            var path = d.Args[0];
+            var level = d.Args.Count > 1 ? ParseLevel(d, d.Args[1]) : DiagnosticLevel.Error;
+            list.Add(new ErrorLogTarget(path is "stderr" || path.Contains(':', StringComparison.Ordinal) && path.StartsWith("syslog", StringComparison.Ordinal) ? path : _paths.Resolve(path), level));
+        }
+
+        if (list.Count == 0)
+        {
+            list.Add(new ErrorLogTarget(_paths.Resolve("logs/error.log"), DiagnosticLevel.Error));
+        }
+
+        return list;
+    }
+
+    private static DiagnosticLevel ParseLevel(Directive d, string value)
+    {
+        try
+        {
+            return ErrorLog.ParseLevel(value);
+        }
+        catch (ConfigException)
+        {
+            throw new ConfigException($"invalid log level \"{value}\"", d);
+        }
+    }
+
+    private void Warn(string message, Directive d) => _diagnostics.Add(new ConfigDiagnostic(DiagnosticLevel.Warn, message, d.Location));
+
+    private HttpConfig CompileHttp(ConfigBlock block)
+    {
+        var scope = new Scope(block, null);
+
+        foreach (var map in block.All("map"))
+        {
+            _variables.AddMap(new MapDefinition(MapDefinition.VariableName(map, map.Args[1])));
+        }
+
+        foreach (var map in block.All("map"))
+        {
+            var def = new MapDefinition(MapDefinition.VariableName(map, map.Args[1]));
+            def.Compile(map, _variables);
+            _variables.AddMap(def);
+        }
+
+        _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
+        foreach (var lf in block.All("log_format"))
+        {
+            var args = lf.Args.Skip(1).ToList();
+            var escape = LogEscape.Default;
+            if (args.Count > 0 && args[0].StartsWith("escape=", StringComparison.Ordinal))
+            {
+                escape = args[0][7..] switch
+                {
+                    "default" => LogEscape.Default,
+                    "json" => LogEscape.Json,
+                    "none" => LogEscape.None,
+                    _ => throw ConfigException.InvalidValue(lf, args[0]),
+                };
+                args.RemoveAt(0);
+            }
+
+            if (_logFormats.ContainsKey(lf.Args[0]) && lf.Args[0] != "combined")
+            {
+                throw new ConfigException($"duplicate \"log_format\" name \"{lf.Args[0]}\"", lf);
+            }
+
+            if (lf.Args[0] == "combined")
+            {
+                throw new ConfigException("duplicate \"log_format\" name \"combined\"", lf);
+            }
+
+            _logFormats[lf.Args[0]] = new LogFormat(lf.Args[0], escape, ComplexValue.Parse(string.Concat(args), _variables));
+        }
+
+        var upstreams = new Dictionary<string, UpstreamGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in block.All("upstream"))
+        {
+            if (upstreams.ContainsKey(u.Args[0]))
+            {
+                throw new ConfigException($"duplicate upstream \"{u.Args[0]}\"", u);
+            }
+
+            upstreams[u.Args[0]] = CompileUpstream(u);
+        }
+
+        _upstreams = new UpstreamResolver(upstreams);
+
+        List<ServerConfig> servers = [];
+        foreach (var s in block.All("server"))
+        {
+            servers.Add(CompileServer(s, scope, servers.Count));
+        }
+
+        return new HttpConfig
+        {
+            Servers = servers,
+            ListenGroups = BuildListenGroups(servers),
+            Upstreams = upstreams,
+            KeepAliveTimeout = scope.Get("keepalive_timeout") is { } kt ? NginxValues.ParseTime(kt) : TimeSpan.FromSeconds(75),
+            KeepAliveRequests = scope.Get("keepalive_requests") is { } kr ? NginxValues.ParseInt(kr) : 1000,
+            ClientHeaderTimeout = scope.Get("client_header_timeout") is { } cht ? NginxValues.ParseTime(cht) : TimeSpan.FromSeconds(60),
+            ClientBodyTimeout = scope.Get("client_body_timeout") is { } cbt ? NginxValues.ParseTime(cbt) : TimeSpan.FromSeconds(60),
+            UnderscoresInHeaders = scope.Flag("underscores_in_headers", false),
+        };
+    }
+
+    private UpstreamGroup CompileUpstream(Directive u)
+    {
+        var block = u.Block!;
+        var balancer = BalancerKind.RoundRobin;
+        ComplexValue? hashKey = null;
+        var consistent = false;
+        var randomTwo = false;
+        foreach (var d in block.Directives)
+        {
+            switch (d.Name)
+            {
+                case "least_conn":
+                    balancer = BalancerKind.LeastConn;
+                    break;
+                case "ip_hash":
+                    balancer = BalancerKind.IpHash;
+                    break;
+                case "hash":
+                    balancer = BalancerKind.Hash;
+                    hashKey = ComplexValue.Parse(d.Args[0], _variables);
+                    consistent = d.Args.Count > 1 && (d.Args[1] == "consistent" ? true : throw ConfigException.InvalidValue(d, d.Args[1]));
+                    break;
+                case "random":
+                    balancer = BalancerKind.Random;
+                    randomTwo = d.Args.Count > 0 && (d.Args[0] == "two" ? true : throw ConfigException.InvalidValue(d, d.Args[0]));
+                    break;
+            }
+        }
+
+        List<UpstreamPeer> peers = [];
+        foreach (var d in block.All("server"))
+        {
+            var (host, port) = ParseHostPort(d, d.Args[0], 80);
+            int weight = 1, maxFails = 1;
+            var failTimeout = TimeSpan.FromSeconds(10);
+            bool backup = false, down = false;
+            foreach (var arg in d.Args.Skip(1))
+            {
+                var eq = arg.IndexOf('=', StringComparison.Ordinal);
+                var key = eq < 0 ? arg : arg[..eq];
+                var value = eq < 0 ? "" : arg[(eq + 1)..];
+                switch (key)
+                {
+                    case "weight" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var w) && w > 0:
+                        weight = w;
+                        break;
+                    case "max_fails" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var mf):
+                        maxFails = mf;
+                        break;
+                    case "fail_timeout" when NginxValues.TryParseTime(value, out var ft):
+                        failTimeout = ft;
+                        break;
+                    case "backup":
+                        if (balancer is BalancerKind.Hash or BalancerKind.IpHash or BalancerKind.Random)
+                        {
+                            throw new ConfigException("balancing method does not support parameter \"backup\"", d);
+                        }
+
+                        backup = true;
+                        break;
+                    case "down":
+                        down = true;
+                        break;
+                    case "max_conns" or "resolve" or "slow_start" or "service" or "route" or "drain":
+                        Warn($"parameter \"{key}\" of \"server\" directive is not supported and ignored", d);
+                        break;
+                    default:
+                        throw new ConfigException($"invalid parameter \"{arg}\"", d);
+                }
+            }
+
+            peers.Add(new UpstreamPeer(host, port, weight, maxFails, failTimeout, backup, down));
+        }
+
+        if (peers.Count == 0)
+        {
+            throw new ConfigException($"no servers are inside upstream", u);
+        }
+
+        return new UpstreamGroup(u.Args[0], peers, balancer, hashKey, consistent, randomTwo)
+        {
+            Keepalive = block.Last("keepalive") is { } ka ? NginxValues.ParseInt(ka) : 0,
+        };
+    }
+
+    private static (string Host, int Port) ParseHostPort(Directive d, string value, int defaultPort)
+    {
+        if (value.StartsWith("unix:", StringComparison.Ordinal))
+        {
+            throw new ConfigException($"unix domain sockets are not supported in \"{value}\"", d);
+        }
+
+        var bracket = value.LastIndexOf(']');
+        var colon = value.LastIndexOf(':');
+        if (colon > bracket && value.IndexOf(':', StringComparison.Ordinal) == colon || (bracket > 0 && colon > bracket))
+        {
+            if (!int.TryParse(value[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is <= 0 or > 65535)
+            {
+                throw new ConfigException($"invalid port in \"{value}\"", d);
+            }
+
+            return (value[..colon].Trim('[', ']'), port);
+        }
+
+        return (value.Trim('[', ']'), defaultPort);
+    }
+
+    private ServerConfig CompileServer(Directive s, Scope httpScope, int index)
+    {
+        var block = s.Block!;
+        var scope = httpScope.Child(block);
+        var listens = block.All("listen").Select(ParseListen).ToList();
+        if (listens.Count == 0)
+        {
+            listens.Add(new ListenOptions(null, 80, null, false, false, false));
+        }
+
+        var names = block.All("server_name").SelectMany(d => d.Args).Select(n => n.StartsWith('~') ? n : n.ToLowerInvariant()).ToArray();
+        if (names.Length == 0)
+        {
+            names = [""];
+        }
+
+        var server = new ServerConfig
+        {
+            Index = index,
+            Names = names,
+            Listens = listens,
+            Tls = listens.Any(l => l.Ssl) ? LoadTls(scope, s) : null,
+            Http2 = scope.Flag("http2", false) || listens.Any(l => l.Http2),
+            MergeSlashes = scope.Flag("merge_slashes", true),
+        };
+
+        server.Rewrite = RewriteProgram.Compile(block, _variables, null);
+        List<LocationConfig> top = [];
+        foreach (var d in block.All("location"))
+        {
+            var loc = CompileLocation(d, scope, null, server);
+            if (loc.Kind == LocationKind.Named)
+            {
+                if (!server.Named.TryAdd(loc.Pattern, loc))
+                {
+                    throw new ConfigException($"duplicate location \"{loc.Pattern}\"", d);
+                }
+            }
+            else
+            {
+                top.Add(loc);
+            }
+        }
+
+        CheckDuplicates(top, s);
+        server.Locations = new LocationTree(top, _caseInsensitive);
+        server.DefaultLocation = BuildLocation(LocationKind.Server, "", null, scope, block, server);
+        return server;
+    }
+
+    private void CheckDuplicates(List<LocationConfig> locations, Directive origin)
+    {
+        var comparer = _caseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
+        foreach (var l in locations.Where(l => l.Kind is LocationKind.Exact or LocationKind.Prefix or LocationKind.PrefixNoRegex))
+        {
+            var key = (l.Kind == LocationKind.Exact ? "=" : "") + l.Pattern;
+            if (!seen.Add(key))
+            {
+                throw new ConfigException($"duplicate location \"{l.Pattern}\"", origin);
+            }
+        }
+    }
+
+    private ListenOptions ParseListen(Directive d)
+    {
+        var value = d.Args[0];
+        IPAddress? address = null;
+        string? unix = null;
+        var port = 80;
+        if (value.StartsWith("unix:", StringComparison.Ordinal))
+        {
+            unix = value[5..];
+        }
+        else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var p))
+        {
+            port = p;
+        }
+        else
+        {
+            var (host, hp) = ParseHostPort(d, value, 80);
+            port = hp;
+            if (host != "*")
+            {
+                address = IPAddress.TryParse(host, out var ip) ? ip : ResolveListenHost(d, host);
+            }
+        }
+
+        if (unix is null && port is <= 0 or > 65535)
+        {
+            throw new ConfigException($"invalid port in \"{value}\" of the \"listen\" directive", d);
+        }
+
+        bool ssl = false, http2 = false, def = false;
+        foreach (var arg in d.Args.Skip(1))
+        {
+            var key = arg.Split('=')[0];
+            switch (key)
+            {
+                case "ssl":
+                    ssl = true;
+                    break;
+                case "http2":
+                    http2 = true;
+                    break;
+                case "default_server" or "default":
+                    def = true;
+                    break;
+                case "quic" or "proxy_protocol":
+                    Warn($"the \"{key}\" parameter of the \"listen\" directive is not supported and ignored", d);
+                    break;
+                case "reuseport" or "deferred" or "bind" or "ipv6only" or "backlog" or "rcvbuf" or "sndbuf" or "accept_filter" or "fastopen" or "so_keepalive" or "setfib":
+                    break;
+                default:
+                    throw new ConfigException($"invalid parameter \"{arg}\"", d);
+            }
+        }
+
+        if (address is not null && (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) && address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            address = null;
+        }
+
+        return new ListenOptions(address, port, unix, ssl, http2, def);
+    }
+
+    private static IPAddress ResolveListenHost(Directive d, string host)
+    {
+        try
+        {
+            var addresses = Dns.GetHostAddresses(host);
+            return addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.First();
+        }
+        catch (Exception ex) when (ex is SocketException or InvalidOperationException)
+        {
+            throw new ConfigException($"host not found in \"{host}\" of the \"listen\" directive", d);
+        }
+    }
+
+    private List<ListenGroup> BuildListenGroups(List<ServerConfig> servers)
+    {
+        var byKey = new Dictionary<string, (ListenOptions Listen, List<ServerConfig> Servers, ServerConfig? Default)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in servers)
+        {
+            foreach (var listen in server.Listens)
+            {
+                if (!byKey.TryGetValue(listen.Key, out var entry))
+                {
+                    entry = (listen, [], null);
+                }
+                else
+                {
+                    entry.Listen = entry.Listen with
+                    {
+                        Ssl = entry.Listen.Ssl || listen.Ssl,
+                        Http2 = entry.Listen.Http2 || listen.Http2,
+                    };
+                }
+
+                if (!entry.Servers.Contains(server))
+                {
+                    entry.Servers.Add(server);
+                }
+
+                if (listen.DefaultServer)
+                {
+                    if (entry.Default is not null && entry.Default != server)
+                    {
+                        throw new ConfigException($"a duplicate default server for {listen.Key}");
+                    }
+
+                    entry.Default = server;
+                }
+
+                byKey[listen.Key] = entry;
+            }
+        }
+
+        return [.. byKey.Values.Select(e => new ListenGroup(e.Listen, e.Servers, e.Default ?? e.Servers[0]))];
+    }
+
+    private TlsSettings LoadTls(Scope scope, Directive server)
+    {
+        var certs = scope.GetAll("ssl_certificate");
+        var keys = scope.GetAll("ssl_certificate_key");
+        if (certs.Count == 0)
+        {
+            throw new ConfigException($"no \"ssl_certificate\" is defined for the \"listen ... ssl\" directive", server);
+        }
+
+        if (keys.Count < certs.Count)
+        {
+            throw new ConfigException($"no \"ssl_certificate_key\" is defined for certificate \"{certs[^1].Args[0]}\"", certs[^1]);
+        }
+
+        var passwords = scope.Get("ssl_password_file") is { } pf ? File.ReadAllLines(_paths.ResolveConf(pf.Args[0])) : [];
+        List<X509Certificate2> loaded = [];
+        for (var i = 0; i < certs.Count; i++)
+        {
+            if (certs[i].Args[0].Contains('$', StringComparison.Ordinal))
+            {
+                throw new ConfigException("variables in \"ssl_certificate\" are not supported", certs[i]);
+            }
+
+            loaded.Add(LoadCertificate(certs[i], _paths.ResolveConf(certs[i].Args[0]), _paths.ResolveConf(keys[i].Args[0]), passwords));
+        }
+
+        var protocols = SslProtocols.None;
+        var protocolArgs = scope.Get("ssl_protocols")?.Args ?? ["TLSv1.2", "TLSv1.3"];
+        foreach (var p in protocolArgs)
+        {
+#pragma warning disable SYSLIB0039, CA5397
+            protocols |= p switch
+            {
+                "TLSv1" => SslProtocols.Tls,
+                "TLSv1.1" => SslProtocols.Tls11,
+                "TLSv1.2" => SslProtocols.Tls12,
+                "TLSv1.3" => SslProtocols.Tls13,
+                "SSLv2" or "SSLv3" => SslProtocols.None,
+                _ => throw ConfigException.InvalidValue(scope.Get("ssl_protocols")!, p),
+            };
+#pragma warning restore SYSLIB0039, CA5397
+        }
+
+        return new TlsSettings([.. loaded], protocols == SslProtocols.None ? SslProtocols.Tls12 | SslProtocols.Tls13 : protocols);
+    }
+
+    private static X509Certificate2 LoadCertificate(Directive d, string certPath, string keyPath, string[] passwords)
+    {
+        try
+        {
+            X509Certificate2? cert = null;
+            if (passwords.Length > 0)
+            {
+                foreach (var pw in passwords)
+                {
+                    try
+                    {
+                        cert = X509Certificate2.CreateFromEncryptedPemFile(certPath, pw, keyPath);
+                        break;
+                    }
+                    catch (CryptographicException)
+                    {
+                    }
+                }
+            }
+
+            cert ??= X509Certificate2.CreateFromPemFile(certPath, keyPath);
+            if (OperatingSystem.IsWindows())
+            {
+                using var ephemeral = cert;
+                return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pkcs12), null);
+            }
+
+            return cert;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            throw new ConfigException($"cannot load certificate \"{certPath}\" with key \"{keyPath}\": {ex.Message}", d);
+        }
+    }
+}

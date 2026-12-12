@@ -1,0 +1,497 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using NginxSharp.Configuration;
+using NginxSharp.Server.Model;
+using NginxSharp.Server.Modules;
+using NginxSharp.Server.Modules.Access;
+using NginxSharp.Server.Modules.Proxy;
+using NginxSharp.Server.Modules.Rewrite;
+using NginxSharp.Server.Modules.StaticFiles;
+
+namespace NginxSharp.Server.Pipeline;
+
+/// <summary>Holds the active configuration generation; swapped atomically on reload.</summary>
+public sealed class ConfigHolder(RuntimeConfig initial)
+{
+    private RuntimeConfig _current = initial;
+
+    public RuntimeConfig Current
+    {
+        get => Volatile.Read(ref _current);
+        set => Volatile.Write(ref _current, value);
+    }
+}
+
+/// <summary>Runs the nginx phase engine for every request accepted by Kestrel.</summary>
+public sealed class RequestDispatcher(ConfigHolder holder)
+{
+    private const int MaxUriChanges = 10;
+
+    public async Task HandleAsync(HttpContext http)
+    {
+        var config = holder.Current;
+        var ctx = new RequestContext(http, config) { Method = http.Request.Method };
+        var body = new ResponseBodyStream(http.Response.Body, ctx);
+        http.Response.Body = body;
+        ctx.Body = body;
+        http.Response.OnStarting(static state =>
+        {
+            HeadersFilter.Apply((RequestContext)state);
+            return Task.CompletedTask;
+        }, ctx);
+
+        try
+        {
+            var group = http.Connection.LocalIpAddress is null
+                ? config.Http?.ListenGroups.FirstOrDefault(g => g.Listen.UnixPath is not null)
+                : config.Http?.FindGroup(ctx.LocalAddress, http.Connection.LocalPort, null);
+            group ??= config.Http?.ListenGroups is { Count: > 0 } groups ? groups[0] : null;
+            if (group is null)
+            {
+                http.Abort();
+                return;
+            }
+
+            var (server, match, regex) = group.Find(ctx.RequestHost);
+            ctx.Server = server;
+            ctx.Location = server.DefaultLocation;
+            if (match is not null)
+            {
+                ctx.SetCaptures(regex!, match);
+            }
+
+            PhaseResult result = !ctx.UriValid || ctx.Uri == "*" && ctx.Method != "OPTIONS"
+                ? new Finish(StatusCodes.Status400BadRequest)
+                : ctx.Method == "TRACE"
+                    ? new Finish(StatusCodes.Status405MethodNotAllowed)
+                    : await RunFromServerRewriteAsync(ctx);
+            await DriveAsync(ctx, result);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            if (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                config.ErrorLog.Log(DiagnosticLevel.Error, "client intended to send too large body", ctx);
+            }
+
+            await SafeSpecialAsync(ctx, ex.StatusCode);
+        }
+        catch (OperationCanceledException) when (ctx.Aborted)
+        {
+            ctx.Status = 499;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException && ctx.Aborted)
+        {
+            ctx.Status = 499;
+        }
+        catch (Exception ex)
+        {
+            config.ErrorLog.Log(DiagnosticLevel.Error, $"unhandled exception: {ex}", ctx.Server is null ? null : ctx);
+            await SafeSpecialAsync(ctx, StatusCodes.Status500InternalServerError);
+        }
+        finally
+        {
+            try
+            {
+                await body.CompleteAsync();
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+            }
+
+            if (ctx.Status == 0)
+            {
+                ctx.Status = http.Response.StatusCode;
+            }
+
+            if (ctx.Aborted && ctx.Status is 200 or 0 && !http.Response.HasStarted)
+            {
+                ctx.Status = 499;
+            }
+
+            WriteAccessLog(ctx);
+        }
+    }
+
+    private async Task DriveAsync(RequestContext ctx, PhaseResult result)
+    {
+        while (true)
+        {
+            switch (result)
+            {
+                case Handled:
+                    return;
+
+                case Next:
+                    result = new Finish(StatusCodes.Status404NotFound);
+                    break;
+
+                case Finish finish:
+                    var next = TryErrorPage(ctx, finish.StatusCode);
+                    if (next is null)
+                    {
+                        await SendSpecialAsync(ctx, finish.StatusCode);
+                        return;
+                    }
+
+                    result = next.Value;
+                    break;
+
+                case InternalRedirect redirect:
+                    if (!CountUriChange(ctx, redirect.Uri))
+                    {
+                        await SendSpecialAsync(ctx, StatusCodes.Status500InternalServerError);
+                        return;
+                    }
+
+                    ctx.Uri = redirect.Uri;
+                    ctx.Args = string.IsNullOrEmpty(redirect.Args) ? null : redirect.Args;
+                    ctx.IsInternal = true;
+                    ctx.Location = ctx.Server.DefaultLocation;
+                    result = await RunFromServerRewriteAsync(ctx);
+                    break;
+
+                case NamedRedirect named:
+                    if (!CountUriChange(ctx, named.Location.Pattern))
+                    {
+                        await SendSpecialAsync(ctx, StatusCodes.Status500InternalServerError);
+                        return;
+                    }
+
+                    ctx.IsInternal = true;
+                    ctx.Location = named.Location;
+                    result = await RunLocationAsync(ctx, find: false);
+                    break;
+            }
+        }
+    }
+
+    private static bool CountUriChange(RequestContext ctx, string target)
+    {
+        if (++ctx.UriChanges <= MaxUriChanges)
+        {
+            return true;
+        }
+
+        ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"rewrite or internal redirection cycle while internally redirecting to \"{target}\"", ctx);
+        return false;
+    }
+
+    private async Task<PhaseResult> RunFromServerRewriteAsync(RequestContext ctx)
+    {
+        if (!ctx.Server.Rewrite.IsEmpty)
+        {
+            var outcome = RewriteEngine.Run(ctx, ctx.Server.Rewrite);
+            if (outcome.Action == RewriteAction.Respond)
+            {
+                return await RespondAsync(ctx, outcome);
+            }
+        }
+
+        return await RunLocationAsync(ctx, find: true);
+    }
+
+    private async Task<PhaseResult> RunLocationAsync(RequestContext ctx, bool find)
+    {
+        while (true)
+        {
+            if (find)
+            {
+                var tree = ctx.Server.Locations;
+                var match = tree.Find(ctx.Uri);
+                if (match.Location?.Kind != LocationKind.Exact && tree.NeedsAutoRedirect(ctx.Uri))
+                {
+                    ctx.Response.Headers.Location = StaticFileHandler.BuildRedirect(ctx, UriNormalizer.Escape(ctx.Uri) + "/" + (string.IsNullOrEmpty(ctx.Args) ? "" : "?" + ctx.Args));
+                    return new Finish(StatusCodes.Status301MovedPermanently);
+                }
+
+                ctx.Location = match.Location ?? ctx.Server.DefaultLocation;
+                if (match.RegexMatch is not null)
+                {
+                    ctx.SetCaptures(match.Location!.Regex!, match.RegexMatch);
+                }
+
+                ctx.LocationRewritten = false;
+            }
+
+            find = true;
+            if (ctx.Location.Internal && !ctx.IsInternal)
+            {
+                return new Finish(StatusCodes.Status404NotFound);
+            }
+
+            var limit = ctx.Location.ClientMaxBodySize;
+            if (ctx.Http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeFeature)
+            {
+                sizeFeature.MaxRequestBodySize = limit > 0 ? limit : null;
+            }
+
+            if (limit > 0 && ctx.Request.ContentLength > limit)
+            {
+                ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"client intended to send too large body: {ctx.Request.ContentLength} bytes", ctx);
+                return new Finish(StatusCodes.Status413PayloadTooLarge);
+            }
+
+            var outcome = RewriteEngine.Run(ctx, ctx.Location.Rewrite);
+            switch (outcome.Action)
+            {
+                case RewriteAction.Respond:
+                    return await RespondAsync(ctx, outcome);
+                case RewriteAction.Last:
+                case RewriteAction.Continue when outcome.UriChanged:
+                    if (!CountUriChange(ctx, ctx.Uri))
+                    {
+                        return new Finish(StatusCodes.Status500InternalServerError);
+                    }
+
+                    continue;
+                case RewriteAction.Break:
+                    ctx.LocationRewritten = outcome.UriChanged;
+                    break;
+            }
+
+            break;
+        }
+
+        var access = AccessModule.Check(ctx);
+        if (access != 0)
+        {
+            return new Finish(access);
+        }
+
+        if (ctx.Location.TryFiles is { } tryFiles)
+        {
+            var tf = TryFiles(ctx, tryFiles);
+            if (tf is not Next)
+            {
+                return tf;
+            }
+        }
+
+        return ctx.Location.Proxy is { } proxy
+            ? await ProxyHandler.HandleAsync(ctx, proxy)
+            : await StaticFileHandler.HandleAsync(ctx);
+    }
+
+    private static PhaseResult TryFiles(RequestContext ctx, TryFilesRule rule)
+    {
+        foreach (var candidate in rule.Candidates)
+        {
+            var value = candidate.Evaluate(ctx);
+            var q = value.IndexOf('?', StringComparison.Ordinal);
+            var uri = q >= 0 ? value[..q] : value;
+            if (uri.Length == 0 || StaticFileHandler.IsUnsafePath(uri))
+            {
+                continue;
+            }
+
+            var path = StaticFileHandler.MapPath(ctx, uri.StartsWith('/') ? uri : "/" + uri);
+            var exists = uri.EndsWith('/') ? Directory.Exists(path) : File.Exists(path);
+            if (exists)
+            {
+                ctx.Uri = uri.StartsWith('/') ? uri : "/" + uri;
+                ctx.RequestFilename = path;
+                if (q >= 0)
+                {
+                    ctx.Args = value[(q + 1)..];
+                }
+
+                return Next.Instance;
+            }
+        }
+
+        if (rule.FallbackStatus is { } status)
+        {
+            return new Finish(status);
+        }
+
+        if (rule.FallbackNamed is { } name)
+        {
+            if (ctx.Server.Named.TryGetValue(name, out var named))
+            {
+                return new NamedRedirect(named);
+            }
+
+            ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"could not find named location \"{name}\"", ctx);
+            return new Finish(StatusCodes.Status500InternalServerError);
+        }
+
+        var fallback = rule.Fallback.Evaluate(ctx);
+        var qi = fallback.IndexOf('?', StringComparison.Ordinal);
+        return qi >= 0
+            ? new InternalRedirect(fallback[..qi], fallback[(qi + 1)..])
+            : new InternalRedirect(fallback, ctx.Args);
+    }
+
+    private static async Task<PhaseResult> RespondAsync(RequestContext ctx, RewriteOutcome outcome)
+    {
+        if (outcome.Status == 444)
+        {
+            ctx.Status = 444;
+            ctx.Http.Abort();
+            return Handled.Instance;
+        }
+
+        if (outcome.Location is not null)
+        {
+            ctx.Response.Headers.Location = StaticFileHandler.BuildRedirect(ctx, outcome.Location);
+            return new Finish(outcome.Status);
+        }
+
+        if (outcome.Text is null && outcome.Status >= 300)
+        {
+            return new Finish(outcome.Status);
+        }
+
+        var text = outcome.Text ?? "";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        ctx.Status = outcome.Status;
+        ctx.Response.StatusCode = outcome.Status;
+        if (bytes.Length > 0 || outcome.Status is not (204 or 304))
+        {
+            ctx.Response.ContentType = ctx.Location.DefaultType;
+            ctx.Response.ContentLength = bytes.Length;
+        }
+
+        if (ctx.Method != "HEAD" && bytes.Length > 0)
+        {
+            await ctx.Response.Body.WriteAsync(bytes, ctx.Http.RequestAborted);
+        }
+
+        return Handled.Instance;
+    }
+
+    private static PhaseResult? TryErrorPage(RequestContext ctx, int status)
+    {
+        if (ctx.Response.HasStarted || status is 444 or 499)
+        {
+            return null;
+        }
+
+        var loc = ctx.Location;
+        if (!loc.ErrorPages.TryGetValue(status, out var page) || (ctx.InErrorPage && !loc.RecursiveErrorPages))
+        {
+            return null;
+        }
+
+        ctx.InErrorPage = true;
+        var headers = ctx.Response.Headers;
+        headers.Remove("Location");
+        headers.Remove("Content-Type");
+        headers.Remove("Content-Length");
+        headers.Remove("Content-Range");
+
+        ctx.OverrideStatus = page.UseResponseStatus ? null : page.OverrideStatus ?? status;
+        var target = page.Uri.Evaluate(ctx);
+        if (target.StartsWith('@'))
+        {
+            if (ctx.Server.Named.TryGetValue(target, out var named))
+            {
+                return new NamedRedirect(named);
+            }
+
+            ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"could not find named location \"{target}\"", ctx);
+            return null;
+        }
+
+        if (RewriteProgram.IsAbsoluteUrl(target) || !target.StartsWith('/'))
+        {
+            headers.Location = target;
+            var code = page.OverrideStatus is 301 or 302 or 303 or 307 or 308 ? page.OverrideStatus.Value : StatusCodes.Status302Found;
+            ctx.OverrideStatus = null;
+            return new Finish(code);
+        }
+
+        if (ctx.Method is not ("GET" or "HEAD"))
+        {
+            ctx.Method = "GET";
+        }
+
+        var q = target.IndexOf('?', StringComparison.Ordinal);
+        return q >= 0 ? new InternalRedirect(target[..q], target[(q + 1)..]) : new InternalRedirect(target, null);
+    }
+
+    private static async Task SafeSpecialAsync(RequestContext ctx, int status)
+    {
+        try
+        {
+            if (ctx.Server is null)
+            {
+                ctx.Status = status;
+                if (!ctx.Response.HasStarted)
+                {
+                    ctx.Response.StatusCode = status;
+                }
+
+                return;
+            }
+
+            await SendSpecialAsync(ctx, status);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
+        {
+        }
+    }
+
+    private static async Task SendSpecialAsync(RequestContext ctx, int status)
+    {
+        var response = ctx.Response;
+        if (response.HasStarted)
+        {
+            ctx.Http.Abort();
+            return;
+        }
+
+        if (status is 444)
+        {
+            ctx.Status = 444;
+            ctx.Http.Abort();
+            return;
+        }
+
+        var finalStatus = ctx.OverrideStatus is { } o && ctx.InErrorPage ? o : status;
+        response.StatusCode = finalStatus;
+        ctx.Status = finalStatus;
+        if (status is 400 or 413 or 414 or 495 or 496 or 497 or 500 or 501)
+        {
+            response.Headers.Connection = "close";
+        }
+
+        if (!SpecialResponses.HasBody(finalStatus))
+        {
+            return;
+        }
+
+        var page = SpecialResponses.Page(finalStatus, ctx.Location?.ServerTokens ?? "on");
+        response.ContentType = "text/html";
+        response.ContentLength = page.Length;
+        if (ctx.Method != "HEAD")
+        {
+            await response.Body.WriteAsync(page, ctx.Http.RequestAborted);
+        }
+    }
+
+    private static void WriteAccessLog(RequestContext ctx)
+    {
+        var targets = ctx.Location?.AccessLogs ?? ctx.Server?.DefaultLocation.AccessLogs;
+        if (targets is null)
+        {
+            return;
+        }
+
+        foreach (var target in targets)
+        {
+            if (target.Writer is null)
+            {
+                continue;
+            }
+
+            if (target.Condition is { } condition && condition.Evaluate(ctx) is "" or "0")
+            {
+                continue;
+            }
+
+            target.Writer.Write(target.Format.Render(ctx));
+        }
+    }
+}

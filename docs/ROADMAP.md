@@ -1,0 +1,49 @@
+# NginxSharp 开发计划
+
+## 里程碑
+
+### M1：可运行的核心（本次交付）
+- [x] 解决方案骨架、构建规范、中央包管理
+- [x] 配置层：Lexer / Parser / include / `-g` / Schema 校验 / `-T` 输出
+- [x] 运行时模型：继承规则、变量、`map`、`set`、mime types
+- [x] 路由：server_name（精确 / 通配 / 正则 / default_server）、location（`=` / `^~` / 前缀 / `~` / `~*` / `@` / 嵌套）
+- [x] rewrite 模块：`rewrite`（last / break / redirect / permanent）、`return`、`set`、`if`（含 `-f -d -e -x`、`~ ~* = !=`）、`break`
+- [x] access：`allow` / `deny`、`auth_basic`（htpasswd：`{PLAIN}`、`{SHA}`、`$apr1$`、`{SSHA}`）、`satisfy`
+- [x] 静态文件：`root` / `alias` / `index` / `try_files` / `autoindex` / ETag / Last-Modified / Range / `If-Modified-Since`
+- [x] `error_page`、`internal`、`add_header [always]`、`expires`、`gzip*`、`client_max_body_size`、`server_tokens`、`default_type`、`charset`
+- [x] 反向代理：`proxy_pass`（URI 替换）、`proxy_set_header`、`proxy_hide_header`、`proxy_pass_header`、超时、`proxy_redirect`、`proxy_next_upstream`、WebSocket
+- [x] upstream：加权轮询、`least_conn`、`ip_hash`、`hash`、`backup`、`down`、`max_fails` / `fail_timeout`
+- [x] 宿主：多监听、TLS + SNI、HTTP/2、热重载、命名管道控制通道、pid 文件
+- [x] CLI：`-v -V -t -T -q -c -p -e -g -s`
+- [x] 日志：`error_log`（级别）、`access_log` / `log_format`（含 `off`、缓冲、`reopen`）
+
+### M2：生产强化
+- [ ] `limit_req` / `limit_conn` / `limit_rate`
+- [ ] `real_ip`（`set_real_ip_from`、`real_ip_header`）
+- [ ] `proxy_buffering` 细粒度控制、`proxy_request_buffering`
+- [ ] `ssl_client_certificate`（mTLS）、`ssl_session_*`、`ssl_ciphers` 映射
+- [ ] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
+- [ ] 主动健康检查（扩展指令，`health_check`）
+- [ ] 指标端点（`stub_status` 兼容输出）
+
+### M3：扩展模块
+- [ ] `proxy_cache` / `proxy_cache_path`（磁盘缓存 + 内存索引）
+- [ ] `fastcgi_pass`（PHP-FPM）、`uwsgi_pass`、`grpc_pass`
+- [ ] `stream {}`（TCP/UDP 四层代理）
+- [ ] `sub_filter`、`ssi`
+- [ ] HTTP/3（`listen ... quic`，基于 MsQuic）
+
+### M4：性能与运维
+- [ ] 基准测试（`wrk` / `bombardier`）对标 nginx，热路径零分配优化
+- [ ] Native AOT 发布（裁剪 + 源生成正则）
+- [ ] 配置差异热重载：只重建变化的 server
+
+## 兼容性策略
+1. **已实现**：行为与 nginx 文档一致，有测试覆盖。
+2. **已识别但未实现**（例如 `worker_processes`、`sendfile`、`tcp_nopush`）：启动时报 `[warn]` 后忽略，配置照常加载。
+3. **未知指令**：报 `[emerg]`，`-t` 失败，与 nginx 一致。
+
+## 已知差异
+- 单进程多线程模型，`worker_*` 系列指令只做兼容，不生效。
+- 正则使用 .NET `Regex`（兼容 PCRE 常见语法，`(?P<name>)` 会自动转成 `(?<name>)`）。
+- `if` 只支持 rewrite 模块指令加上常见的内容类指令。

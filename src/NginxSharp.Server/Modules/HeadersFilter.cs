@@ -1,0 +1,119 @@
+using System.Globalization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Net.Http.Headers;
+using NginxSharp.Server.Model;
+using NginxSharp.Server.Pipeline;
+
+namespace NginxSharp.Server.Modules;
+
+/// <summary>Header filters applied just before the response headers are sent: <c>Server</c>, <c>add_header</c>, <c>expires</c>, <c>charset</c>.</summary>
+public static class HeadersFilter
+{
+    public const string ProductName = "NginxSharp";
+
+    public static readonly string ProductVersion = typeof(HeadersFilter).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+
+    public static void Apply(RequestContext ctx)
+    {
+        var loc = ctx.Location ?? ctx.Server?.DefaultLocation;
+        var response = ctx.Response;
+        var headers = response.Headers;
+        var status = response.StatusCode;
+        ctx.Status = status;
+
+        if (loc is null)
+        {
+            headers.Server = $"{ProductName}/{ProductVersion}";
+            return;
+        }
+
+        headers.Server = loc.ServerTokens switch
+        {
+            "on" or "build" => $"{ProductName}/{ProductVersion}",
+            "off" or "" => ProductName,
+            var custom => custom,
+        };
+
+        ApplyCharset(loc, response);
+
+        var success = status is 200 or 201 or 204 or 206 or 301 or 302 or 303 or 304 or 307 or 308;
+        if (success && loc.Expires is { Kind: not ExpiresKind.Off } expires)
+        {
+            ApplyExpires(expires, headers);
+        }
+
+        foreach (var rule in loc.AddHeaders)
+        {
+            if (!success && !rule.Always)
+            {
+                continue;
+            }
+
+            var value = rule.Value.Evaluate(ctx);
+            if (value.Length == 0)
+            {
+                continue;
+            }
+
+            if (rule.Name.Equals("Last-Modified", StringComparison.OrdinalIgnoreCase) || rule.Name.Equals("ETag", StringComparison.OrdinalIgnoreCase))
+            {
+                headers[rule.Name] = value;
+            }
+            else
+            {
+                headers.Append(rule.Name, value);
+            }
+        }
+    }
+
+    private static void ApplyCharset(LocationConfig loc, Microsoft.AspNetCore.Http.HttpResponse response)
+    {
+        if (loc.Charset is null or "off" || string.IsNullOrEmpty(response.ContentType) || response.ContentType.Contains("charset=", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var media = response.ContentType.Split(';')[0].Trim().ToLowerInvariant();
+        if (loc.CharsetTypes.Contains(media) || loc.CharsetTypes.Contains("*"))
+        {
+            response.ContentType = $"{response.ContentType}; charset={loc.Charset}";
+        }
+    }
+
+    private static void ApplyExpires(ExpiresRule rule, Microsoft.AspNetCore.Http.IHeaderDictionary headers)
+    {
+        switch (rule.Kind)
+        {
+            case ExpiresKind.Epoch:
+                headers.Expires = "Thu, 01 Jan 1970 00:00:01 GMT";
+                headers.CacheControl = "no-cache";
+                return;
+            case ExpiresKind.Max:
+                headers.Expires = "Thu, 31 Dec 2037 23:55:55 GMT";
+                headers.CacheControl = "max-age=315360000";
+                return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset expiresAt;
+        switch (rule.Kind)
+        {
+            case ExpiresKind.Modified when DateTimeOffset.TryParse(headers.LastModified.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var lm):
+                expiresAt = lm + rule.Time;
+                break;
+            case ExpiresKind.Daily:
+                var today = new DateTimeOffset(DateTime.Today, DateTimeOffset.Now.Offset) + rule.Time;
+                expiresAt = (today <= DateTimeOffset.Now ? today.AddDays(1) : today).ToUniversalTime();
+                break;
+            default:
+                expiresAt = now + rule.Time;
+                break;
+        }
+
+        headers.Expires = expiresAt.ToString("R", CultureInfo.InvariantCulture);
+        var seconds = (long)(expiresAt - now).TotalSeconds;
+        headers[HeaderNames.CacheControl] = seconds <= 0 && rule.Kind == ExpiresKind.Access && rule.Time < TimeSpan.Zero
+            ? "no-cache"
+            : $"max-age={Math.Max(0, seconds)}";
+    }
+}

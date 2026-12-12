@@ -1,0 +1,77 @@
+using NginxSharp.Configuration.Syntax;
+
+namespace NginxSharp.Configuration.Schema;
+
+/// <summary>Checks directive names, contexts and argument counts the way nginx does at startup.</summary>
+public static class ConfigValidator
+{
+    public static void Validate(ConfigBlock root, List<ConfigDiagnostic> diagnostics) =>
+        ValidateBlock(root, DirectiveContext.Main, diagnostics);
+
+    private static void ValidateBlock(ConfigBlock block, DirectiveContext context, List<ConfigDiagnostic> diagnostics)
+    {
+        HashSet<string> seen = [];
+        foreach (var d in block.Directives)
+        {
+            if (!DirectiveRegistry.TryGet(d.Name, context, out var spec))
+            {
+                throw new ConfigException($"unknown directive \"{d.Name}\"", d);
+            }
+
+            if ((spec.Contexts & context) == 0)
+            {
+                throw new ConfigException($"\"{d.Name}\" directive is not allowed here", d);
+            }
+
+            if (spec.IsBlock != d.IsBlock)
+            {
+                throw new ConfigException(spec.IsBlock ? $"directive \"{d.Name}\" has no opening \"{{\"" : $"directive \"{d.Name}\" is not terminated by \";\"", d);
+            }
+
+            if (d.Args.Count < spec.MinArgs || d.Args.Count > spec.MaxArgs)
+            {
+                throw ConfigException.InvalidArgs(d);
+            }
+
+            if (spec.IsFlag && d.Args[0] is not ("on" or "off"))
+            {
+                throw new ConfigException($"invalid value \"{d.Args[0]}\" in \"{d.Name}\" directive, it must be \"on\" or \"off\"", d);
+            }
+
+            if (!spec.Repeatable && !seen.Add(d.Name))
+            {
+                throw ConfigException.Duplicate(d);
+            }
+
+            if (spec.Support == DirectiveSupport.Unsupported)
+            {
+                diagnostics.Add(new ConfigDiagnostic(DiagnosticLevel.Warn, $"\"{d.Name}\" directive is not supported by NginxSharp yet and is ignored", d.Location));
+            }
+
+            if (d.Block is null || spec.Raw)
+            {
+                continue;
+            }
+
+            var child = d.Name switch
+            {
+                "events" => DirectiveContext.Events,
+                "http" => DirectiveContext.Http,
+                "server" => DirectiveContext.Server,
+                "location" => DirectiveContext.Location,
+                "upstream" => DirectiveContext.Upstream,
+                "limit_except" => DirectiveContext.LimitExcept,
+                "if" when context == DirectiveContext.Server => DirectiveContext.ServerIf,
+                "if" => DirectiveContext.LocationIf,
+                _ => DirectiveContext.None,
+            };
+
+            if (child == DirectiveContext.None)
+            {
+                continue;
+            }
+
+            ValidateBlock(d.Block, child, diagnostics);
+        }
+    }
+}

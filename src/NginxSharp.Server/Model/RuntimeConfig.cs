@@ -1,0 +1,103 @@
+using NginxSharp.Configuration;
+using NginxSharp.Server.Logging;
+using NginxSharp.Server.Routing;
+using NginxSharp.Server.Upstreams;
+using NginxSharp.Server.Util;
+
+namespace NginxSharp.Server.Model;
+
+/// <summary>The settings of the <c>http</c> block, compiled.</summary>
+public sealed class HttpConfig
+{
+    public required IReadOnlyList<ServerConfig> Servers { get; init; }
+
+    public required IReadOnlyList<ListenGroup> ListenGroups { get; init; }
+
+    public required IReadOnlyDictionary<string, UpstreamGroup> Upstreams { get; init; }
+
+    public TimeSpan KeepAliveTimeout { get; init; } = TimeSpan.FromSeconds(75);
+
+    public int KeepAliveRequests { get; init; } = 1000;
+
+    public TimeSpan ClientHeaderTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    public TimeSpan ClientBodyTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    public bool UnderscoresInHeaders { get; init; }
+
+    /// <summary>Finds the listen group for a connection's local endpoint (exact address first, then wildcard).</summary>
+    public ListenGroup? FindGroup(System.Net.IPAddress local, int port, string? unixPath)
+    {
+        ListenGroup? wildcard = null;
+        foreach (var group in ListenGroups)
+        {
+            var l = group.Listen;
+            if (unixPath is not null)
+            {
+                if (l.UnixPath == unixPath)
+                {
+                    return group;
+                }
+
+                continue;
+            }
+
+            if (l.UnixPath is not null || l.Port != port)
+            {
+                continue;
+            }
+
+            if (l.IsWildcard)
+            {
+                if (wildcard is null || (l.Address?.AddressFamily == local.AddressFamily))
+                {
+                    wildcard = group;
+                }
+            }
+            else if (l.Address!.Equals(local))
+            {
+                return group;
+            }
+        }
+
+        return wildcard;
+    }
+}
+
+public sealed record ErrorLogTarget(string Path, DiagnosticLevel Level);
+
+/// <summary>A complete, immutable configuration generation. Swapped atomically on reload.</summary>
+public sealed class RuntimeConfig : IAsyncDisposable
+{
+    public required ConfigDocument Document { get; init; }
+
+    public required ServerPaths Paths { get; init; }
+
+    public required string PidPath { get; init; }
+
+    public required IReadOnlyList<ErrorLogTarget> ErrorLogs { get; init; }
+
+    public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    public HttpConfig? Http { get; init; }
+
+    public required AccessLogManager AccessLogs { get; init; }
+
+    public required IReadOnlyList<ConfigDiagnostic> Diagnostics { get; init; }
+
+    public ErrorLog ErrorLog { get; set; } = ErrorLog.Console;
+
+    public required UpstreamResolver Upstreams { get; init; }
+
+    public UpstreamClients Clients { get; } = new();
+
+    public async ValueTask DisposeAsync()
+    {
+        await AccessLogs.DisposeAsync();
+        Clients.Dispose();
+        if (!ReferenceEquals(ErrorLog, ErrorLog.Console))
+        {
+            ErrorLog.Dispose();
+        }
+    }
+}

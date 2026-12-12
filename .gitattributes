@@ -1,0 +1,4 @@
+* text=auto
+*.cs text eol=crlf
+*.conf text eol=lf
+mime.types text eol=lf

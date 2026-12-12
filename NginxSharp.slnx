@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="docs/ARCHITECTURE.md" />
+    <File Path="docs/ROADMAP.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/NginxSharp.Configuration/NginxSharp.Configuration.csproj" />
+    <Project Path="src/NginxSharp.Server/NginxSharp.Server.csproj" />
+    <Project Path="src/NginxSharp.Cli/NginxSharp.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NginxSharp.Tests/NginxSharp.Tests.csproj" />
+  </Folder>
+</Solution>
