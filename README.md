@@ -1,0 +1,78 @@
+# NginxSharp
+
+[![CI](https://github.com/joesdu/NginxSharp/actions/workflows/ci.yml/badge.svg)](https://github.com/joesdu/NginxSharp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法的 Web 服务器。它面向无法安装原生 nginx、需要纯 .NET 部署，或希望在 Windows 与 Linux 上复用现有 `nginx.conf` 的场景。
+
+> 当前版本为早期开发版本（0.1.0）。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
+
+[English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [开发计划](docs/ROADMAP.md)
+
+## 特性
+
+- nginx 风格配置解析、`include`、`-g`、语法检查和 `-T` 配置输出
+- `server_name`、精确/前缀/正则/named `location` 路由及嵌套匹配
+- 静态文件、`root`、`alias`、`index`、`try_files`、自动目录索引、缓存相关响应头
+- `rewrite`、`return`、`set`、`if`、`error_page` 和内部重定向
+- `allow`/`deny`、`auth_basic`、请求头过滤、gzip、字符集和请求体大小限制
+- `proxy_pass`、请求头转发、超时、重试、WebSocket 和 upstream 负载均衡
+- TLS/SNI、HTTP/2、多监听、热重载、日志和命名管道控制通道
+- 单元测试与真实 Kestrel 集成测试
+
+已识别但尚未实现的指令会按兼容策略告警并忽略；未知指令会使配置检查失败。详见 [开发计划](docs/ROADMAP.md)。
+
+## 快速开始
+
+### 环境要求
+
+- .NET SDK `11.0.101`（版本由 `global.json` 固定）
+- Windows、Linux 或 macOS；当前仓库开发与 CI 以 Windows/Linux 为主
+
+### 构建和测试
+
+```powershell
+git clone https://github.com/joesdu/NginxSharp.git
+cd NginxSharp
+dotnet build
+dotnet test
+```
+
+### 启动默认站点
+
+```powershell
+dotnet run --project src/NginxSharp.Cli -- -p .
+```
+
+默认配置为 `conf/nginx.conf`，默认监听 `80` 端口；非管理员用户可复制配置并改用高位端口。也可以运行已构建的可执行文件：
+
+```powershell
+src/NginxSharp.Cli/bin/Debug/net11.0/nginxsharp.exe -p <prefix>
+```
+
+### 检查配置
+
+```powershell
+nginxsharp -t
+nginxsharp -T
+nginxsharp -v
+nginxsharp -V
+```
+
+完整的启动、重载、日志、TLS、反向代理和故障排查说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+
+## 项目结构
+
+- `src/NginxSharp.Configuration`：词法分析、解析、include、指令注册与校验
+- `src/NginxSharp.Server`：编译器、路由、请求管线、模块、日志和宿主
+- `src/NginxSharp.Cli`：nginx 风格命令行
+- `tests/NginxSharp.Tests`：单元和集成测试
+- `conf/`、`html/`：默认配置与示例站点
+
+## 参与贡献
+
+请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和仓库根目录的 [AGENTS.md](AGENTS.md)。提交问题前请附上最小配置、完整命令、运行环境和相关日志；安全问题请按 [SECURITY.md](SECURITY.md) 的流程报告。
+
+## 许可证
+
+本项目使用 [MIT License](LICENSE)。

@@ -1,0 +1,107 @@
+# NginxSharp 操作说明
+
+本文档说明从构建、配置检查到运行维护的日常操作。命令示例使用 PowerShell；Linux/macOS 可将路径分隔符替换为 `/`，并使用生成的 `nginxsharp` 可执行文件。
+
+## 1. 目录和 prefix
+
+运行时 prefix 是配置、HTML、日志和 pid 文件的相对路径根目录。默认 prefix 为可执行文件所在目录，也可通过 `-p` 或 `NGINXSHARP_PREFIX` 指定。
+
+```powershell
+nginxsharp -p C:\sites\example -c conf\nginx.conf
+```
+
+`-c` 相对于 prefix 解析；默认值是 `conf/nginx.conf`。默认静态文件目录由配置中的 `root` 决定。
+
+## 2. 配置生命周期
+
+修改配置后，先在目标 prefix 中检查：
+
+```powershell
+nginxsharp -p C:\sites\example -t
+nginxsharp -p C:\sites\example -T > config-dump.txt
+```
+
+`-t` 只解析和校验，不监听端口；`-T` 额外输出展开 include 后的配置。检查通过后再重载运行中的进程：
+
+```powershell
+nginxsharp -p C:\sites\example -s reload
+```
+
+重载会先加载、校验并编译新配置；失败时旧配置继续服务。监听地址变化时，宿主会创建新的 Kestrel 实例后再切换。不要直接覆盖正在使用的证书或配置；建议先写临时文件，再原子替换。
+
+## 3. 启动、停止和优雅退出
+
+```powershell
+nginxsharp -p C:\sites\example
+nginxsharp -p C:\sites\example -s stop
+nginxsharp -p C:\sites\example -s quit
+nginxsharp -p C:\sites\example -s reopen
+```
+
+`stop` 立即停止，`quit` 等待请求优雅结束，`reopen` 重新打开日志文件。运行进程会在配置指定的位置写入 pid 文件，并通过 `nginxsharp-<pid>` 命名管道接收控制命令。请确保发送信号时使用同一个 prefix 和配置文件。
+
+## 4. 常用配置
+
+最小静态站点：
+
+```nginx
+events {}
+http {
+    include mime.types;
+    server {
+        listen 8080;
+        server_name localhost;
+        root html;
+        index index.html;
+    }
+}
+```
+
+反向代理示例：
+
+```nginx
+location /api/ {
+    proxy_pass http://127.0.0.1:8081/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+配置相对路径按 nginx 配置文件所在目录（prefix 下的 `conf`）解析。生产环境应明确配置 `error_log`、`access_log`、`client_max_body_size`、TLS 证书和必要的访问控制。
+
+## 5. TLS
+
+使用 PEM 证书和私钥：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name example.com;
+    ssl_certificate conf/certs/example.crt;
+    ssl_certificate_key conf/certs/example.key;
+    root html;
+}
+```
+
+证书、私钥和日志不应提交到 Git。更换证书后先执行 `-t`，再执行 `-s reload`；如果启动失败，检查私钥权限、证书链、端口占用和证书的 SAN。
+
+## 6. 日志与故障排查
+
+- 配置失败：执行 `-t`，查看输出中的文件和行号；未知指令、上下文错误和参数数量错误会导致失败。
+- 端口绑定失败：确认端口未被占用，低端口是否需要管理员权限，并检查 `listen` 地址族。
+- 页面返回 404：检查 `root`/`alias`、`index`、`try_files` 和 prefix；用 `-T` 确认 include 后的最终配置。
+- 代理失败：确认上游可访问，检查 `proxy_pass` 的 URI 替换规则、超时和上游日志。
+- 重载无效：确认 pid 文件属于当前实例，并使用相同的 `-p`、`-c`；检查 error log。
+- 日志轮转：轮转文件后执行 `-s reopen`，避免继续写入旧文件句柄。
+
+默认端口测试建议使用 `8080` 等高位端口；本机配置了系统代理时，测试 HTTP 客户端必须关闭代理（`UseProxy = false`）。
+
+## 7. 发布
+
+```powershell
+dotnet publish src/NginxSharp.Cli -c Release -o artifacts/publish
+```
+
+发布目录包含 `nginxsharp`、`conf` 和 `html`。部署前复制一个独立 prefix，使用 `-t` 检查目标配置，再由服务管理器或进程监控器启动可执行文件。当前项目尚未提供 Windows Service/systemd 安装器。

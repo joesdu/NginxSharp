@@ -1,0 +1,78 @@
+# NginxSharp
+
+[![CI](https://github.com/joesdu/NginxSharp/actions/workflows/ci.yml/badge.svg)](https://github.com/joesdu/NginxSharp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-style configuration. It is intended for environments where native nginx cannot be installed, for pure-.NET deployments, and for reusing existing `nginx.conf` files on Windows or Linux.
+
+> This is an early development release (0.1.0). It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
+
+[中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Roadmap](docs/ROADMAP.md)
+
+## Features
+
+- nginx-style parsing, `include`, `-g`, configuration testing, and `-T` dumps
+- `server_name`, exact/prefix/regex/named `location`, and nested location routing
+- Static files with `root`, `alias`, `index`, `try_files`, autoindex, and cache-related headers
+- `rewrite`, `return`, `set`, `if`, `error_page`, and internal redirects
+- `allow`/`deny`, `auth_basic`, header filters, gzip, charset, and request-size limits
+- `proxy_pass`, forwarded headers, timeouts, retries, WebSocket, and upstream load balancing
+- TLS/SNI, HTTP/2, multiple listeners, reloads, logging, and a named-pipe control channel
+- Unit tests and real Kestrel integration tests
+
+Known but unsupported directives are warned about and ignored according to the compatibility policy. Unknown directives fail configuration testing. See the [roadmap](docs/ROADMAP.md).
+
+## Quick start
+
+### Requirements
+
+- .NET SDK `11.0.101` (pinned by `global.json`)
+- Windows, Linux, or macOS; development and CI currently focus on Windows/Linux
+
+### Build and test
+
+```powershell
+git clone https://github.com/joesdu/NginxSharp.git
+cd NginxSharp
+dotnet build
+dotnet test
+```
+
+### Run the default site
+
+```powershell
+dotnet run --project src/NginxSharp.Cli -- -p .
+```
+
+The default configuration is `conf/nginx.conf` and listens on port `80`. Non-administrator users should copy the configuration and choose an unprivileged port. You can also run the built executable:
+
+```powershell
+src/NginxSharp.Cli/bin/Debug/net11.0/nginxsharp.exe -p <prefix>
+```
+
+### Validate configuration
+
+```powershell
+nginxsharp -t
+nginxsharp -T
+nginxsharp -v
+nginxsharp -V
+```
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for startup, reload, logging, TLS, reverse proxy, and troubleshooting procedures.
+
+## Repository layout
+
+- `src/NginxSharp.Configuration`: lexing, parsing, includes, directive registry, and validation
+- `src/NginxSharp.Server`: compiler, routing, request pipeline, modules, logging, and hosting
+- `src/NginxSharp.Cli`: nginx-style command line
+- `tests/NginxSharp.Tests`: unit and integration tests
+- `conf/`, `html/`: default configuration and sample site
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the root [AGENTS.md](AGENTS.md) first. Bug reports should include a minimal configuration, the exact command, environment details, and relevant logs. Report security issues using [SECURITY.md](SECURITY.md).
+
+## License
+
+NginxSharp is released under the [MIT License](LICENSE).

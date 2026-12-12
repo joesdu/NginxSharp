@@ -37,3 +37,34 @@ This rule applies to every AI coding tool and agent (Devin, Claude, Copilot, Cur
 - Regexes must go through `NginxRegex.Create`, which returns a `PcreRegex`. It renumbers named groups the way PCRE does, so `$1`/`$2` match nginx.
 - Test HTTP clients must set `UseProxy = false`: this machine has a system proxy configured.
 - Source files use CRLF line endings (see `.gitattributes`).
+
+## Repository workflow
+
+- `main` is the default branch. Keep feature work on a topic branch and open a pull request for review.
+- Before changing behavior, read the relevant architecture and roadmap sections. Keep compatibility claims in README and docs aligned with implemented code and tests.
+- Documentation-only changes normally need no build; changes to CLI examples, configuration semantics, or public behavior must run the narrowest relevant build/test command.
+- Never commit credentials, certificates, private keys, generated output, `bin/`, `obj/`, logs, pid files, or machine-specific configuration.
+- Preserve the MIT license notice in redistributed source and documentation where applicable. Do not add tool, model, or generated-content attribution to commits, source, comments, docs, release notes, PRs, or reviews.
+
+## Change checklist
+
+1. Identify the owning project and read its nearby tests before editing.
+2. For a new directive, update the registry, context/argument validation, compiler/runtime model, operations documentation, and focused tests.
+3. For routing, rewrite, proxy, TLS, reload, or logging changes, add or update an integration test using a high port and `UseProxy = false`.
+4. Run `dotnet build` and `dotnet test` before submitting a code change. For a release, also run `dotnet publish src/NginxSharp.Cli -c Release -o artifacts/publish`.
+5. Check `git diff --check`, review the complete diff, and ensure README claims do not describe roadmap-only work as shipped.
+
+## Operational conventions
+
+- Use `nginxsharp -t` before every reload and `nginxsharp -T` when include expansion or inherited configuration is unclear.
+- Use the same `-p` and `-c` values for start, `-s reload`, `-s stop`, `-s quit`, and `-s reopen`; signals use the prefix's pid file and named control channel.
+- Prefer `quit` for graceful deployments and `stop` only when immediate termination is intended.
+- Keep TLS keys outside the repository, use least-privilege file permissions, and reopen logs after rotation.
+- When documenting a new directive or operational behavior, include a minimal nginx configuration and its validation command in `docs/OPERATIONS.md`.
+
+## GitHub files
+
+- `README.md` and `README.en.md` are the user entry points and must stay semantically equivalent.
+- `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, and `CODE_OF_CONDUCT.md` define project policy; update them when the contribution or disclosure process changes.
+- `.github/workflows/ci.yml` is the required build/test gate. Keep actions pinned to maintained major versions and use least-privilege permissions.
+- Use the issue templates for reproducible bugs and feature requests; use the pull request template for implementation changes.
