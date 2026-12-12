@@ -38,6 +38,16 @@ dotnet build
 dotnet test
 ```
 
+### Native AOT 发布
+
+Native AOT 已支持体积优先发布（需要 Windows 上的 Visual C++ Desktop Development 工具链）：
+
+```powershell
+dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o artifacts/publish-aot
+```
+
+也可以显式指定参数：`-r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size`。Native AOT 目标包括 `linux-x64`、`linux-arm64`、`linux-musl-x64`、`linux-musl-arm64`、`win-x64`、`win-arm64`、`osx-x64` 和 `osx-arm64`。它会生成不依赖 .NET Runtime 的单文件；详见 [操作说明](docs/OPERATIONS.md)。
+
 ### 启动默认站点
 
 ```powershell

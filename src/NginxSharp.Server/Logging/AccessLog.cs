@@ -63,8 +63,7 @@ public sealed class LogFormat(string name, LogEscape escape, ComplexValue format
 
     private static string JsonEscape(string value)
     {
-        var encoded = JsonSerializer.Serialize(value);
-        return encoded[1..^1];
+        return JsonEncodedText.Encode(value).Value;
     }
 }
 

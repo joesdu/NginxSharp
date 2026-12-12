@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
+  <Sdk Name="PublishWithSatoriGC" Version="11.0.2-satori.48733477142.1" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>nginxsharp</AssemblyName>
@@ -7,6 +7,7 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+    <OptimizationPreference Condition="'$(PublishAot)' == 'true' and '$(OptimizationPreference)' == ''">Size</OptimizationPreference>
   </PropertyGroup>
 
   <ItemGroup>

@@ -100,8 +100,45 @@ server {
 
 ## 7. 发布
 
+普通发布：
+
 ```powershell
 dotnet publish src/NginxSharp.Cli -c Release -o artifacts/publish
+```
+
+Native AOT 需要在目标操作系统上构建。仓库提供以下 .NET Native AOT 目标配置：
+
+| RID | 平台 |
+| --- | --- |
+| `linux-x64` / `linux-arm64` | glibc Linux x64 / ARM64 |
+| `linux-musl-x64` / `linux-musl-arm64` | Alpine/musl Linux x64 / ARM64 |
+| `win-x64` / `win-arm64` | Windows x64 / ARM64 |
+| `osx-x64` / `osx-arm64` | macOS Intel / Apple Silicon |
+
+Nginx 也支持 FreeBSD、Solaris 等系统，但 .NET 11 Native AOT 没有对应的官方 CLI 运行时标识，因此它们不在本项目 AOT 矩阵中；这些平台需要等待 .NET 支持，或使用 framework-dependent/容器化部署方案。
+
+Linux x64（Ubuntu 安装 `clang`、`lld`、`zlib1g-dev` 后）：
+
+```sh
+dotnet publish src/NginxSharp.Cli -c Release -r linux-x64 -p:PublishAot=true -o artifacts/linux-x64
+./artifacts/linux-x64/nginxsharp -t
+```
+
+部署时保留外部 `conf/` 和 `html/`；`.dbg` / `.pdb` 是调试符号，可单独归档。
+
+Windows x64：
+
+```powershell
+dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o artifacts/publish-aot
+```
+
+Native AOT 需要目标平台的 C/C++ 链接工具链；Windows 需要 Visual Studio 的 Desktop Development with C++ workload，Linux 通常需要 clang、lld 和 libc 开发包。AOT 发布已经启用裁剪、单文件和 `OptimizationPreference=Size`。当前 JSON 日志和 JSON 目录索引使用 AOT 兼容的显式写出路径，不依赖运行时反射序列化。
+
+发布后先验证：
+
+```powershell
+artifacts/publish-aot/nginxsharp.exe -v
+artifacts/publish-aot/nginxsharp.exe -p artifacts/publish-aot -t
 ```
 
 发布目录包含 `nginxsharp`、`conf` 和 `html`。部署前复制一个独立 prefix，使用 `-t` 检查目标配置，再由服务管理器或进程监控器启动可执行文件。当前项目尚未提供 Windows Service/systemd 安装器。

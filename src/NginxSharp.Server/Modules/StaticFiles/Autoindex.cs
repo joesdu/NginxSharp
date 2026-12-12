@@ -82,10 +82,26 @@ public static class Autoindex
 
     private static string Json(List<FileSystemInfo> entries)
     {
-        var list = entries.Select(e => e is FileInfo f
-            ? (object)new { name = e.Name, type = "file", mtime = e.LastWriteTimeUtc.ToString("R", CultureInfo.InvariantCulture), size = f.Length }
-            : new { name = e.Name, type = "directory", mtime = e.LastWriteTimeUtc.ToString("R", CultureInfo.InvariantCulture) });
-        return JsonSerializer.Serialize(list) + "\n";
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using var writer = new Utf8JsonWriter(buffer);
+        writer.WriteStartArray();
+        foreach (var entry in entries)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", entry.Name);
+            writer.WriteString("type", entry is FileInfo ? "file" : "directory");
+            writer.WriteString("mtime", entry.LastWriteTimeUtc.ToString("R", CultureInfo.InvariantCulture));
+            if (entry is FileInfo file)
+            {
+                writer.WriteNumber("size", file.Length);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.Flush();
+        return Encoding.UTF8.GetString(buffer.WrittenSpan) + "\n";
     }
 
     private static string Xml(List<FileSystemInfo> entries)

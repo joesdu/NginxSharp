@@ -22,3 +22,66 @@ jobs:
         run: dotnet build --configuration Release --nologo
       - name: Test
         run: dotnet test --configuration Release --no-build --nologo
+
+  native-aot:
+    name: AOT ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            runner: ubuntu-24.04
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
+          - rid: linux-musl-x64
+            runner: ubuntu-24.04
+          - rid: linux-musl-arm64
+            runner: ubuntu-24.04-arm
+          - rid: win-x64
+            runner: windows-2025
+          - rid: win-arm64
+            runner: windows-11-arm
+          - rid: osx-x64
+            runner: macos-15-intel
+          - rid: osx-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Install Linux toolchain
+        if: startsWith(matrix.rid, 'linux-') && !contains(matrix.rid, 'musl')
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y clang lld zlib1g-dev
+      - name: Publish and check Alpine Native AOT
+        if: contains(matrix.rid, 'musl')
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work mcr.microsoft.com/dotnet/sdk:11.0-alpine sh -ec '
+            apk add --no-cache clang build-base zlib-dev linux-headers
+            dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=${{ matrix.rid }}-aot -o artifacts/native
+            ./artifacts/native/nginxsharp -t'
+      - name: Publish and check native executable
+        if: ${{ !contains(matrix.rid, 'musl') }}
+        shell: pwsh
+        run: |
+          dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=${{ matrix.rid }}-aot -o artifacts/native
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./artifacts/native/nginxsharp -t
+      - name: Package executable and site
+        shell: pwsh
+        run: |
+          $base = 'nginxsharp-${{ matrix.rid }}'
+          if ($IsWindows) {
+            Compress-Archive -Path artifacts/native/nginxsharp.exe,artifacts/native/conf,artifacts/native/html,LICENSE -DestinationPath "$base.zip"
+          } else {
+            tar -czf "$base.tar.gz" LICENSE -C artifacts/native nginxsharp conf html
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nginxsharp-${{ matrix.rid }}
+          path: nginxsharp-${{ matrix.rid }}.*
+          if-no-files-found: error

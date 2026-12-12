@@ -38,6 +38,16 @@ dotnet build
 dotnet test
 ```
 
+### Native AOT publish
+
+Native AOT is supported with size-optimized publishing (Windows requires the Visual C++ Desktop Development toolchain):
+
+```powershell
+dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o artifacts/publish-aot
+```
+
+You can also pass `-r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size` explicitly. Supported Native AOT targets are `linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `win-x64`, `win-arm64`, `osx-x64`, and `osx-arm64`. Native AOT produces a single file without a .NET Runtime dependency. See the [operations manual](docs/OPERATIONS.md).
+
 ### Run the default site
 
 ```powershell
