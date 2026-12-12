@@ -66,14 +66,14 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work mcr.microsoft.com/dotnet/sdk:11.0-alpine sh -ec '
             apk add --no-cache clang build-base zlib-dev linux-headers
             dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=${{ matrix.rid }}-aot -o artifacts/native
-            ./artifacts/native/nginxsharp -t'
+            ./artifacts/native/nginxsharp -p artifacts/native -c conf/nginxsharp.conf -t'
       - name: Publish and check native executable
         if: ${{ !contains(matrix.rid, 'musl') }}
         shell: pwsh
         run: |
           dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=${{ matrix.rid }}-aot -o artifacts/native
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./artifacts/native/nginxsharp -t
+          ./artifacts/native/nginxsharp -p artifacts/native -c conf/nginxsharp.conf -t
       - name: Package executable and site
         shell: pwsh
         run: |
