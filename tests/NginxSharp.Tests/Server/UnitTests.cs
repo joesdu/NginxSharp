@@ -23,6 +23,16 @@ public class UnitTests
     public void NormalizesUris(string raw, string? expected) =>
         Assert.Equal(expected, UriNormalizer.Normalize(raw, mergeSlashes: true));
 
+    [Fact]
+    public void ReusesNormalizedPathsWithoutSkippingDecoding()
+    {
+        const string asset = "/assets/site.css";
+        Assert.Same(asset, UriNormalizer.Normalize(asset, mergeSlashes: true));
+        Assert.Equal("/a//b", UriNormalizer.Normalize("/a/%2Fb", mergeSlashes: false));
+        Assert.Equal("/a/b", UriNormalizer.Normalize("/a/%2Fb", mergeSlashes: true));
+        Assert.Equal("/a/b", UriNormalizer.Normalize("/a/%2E/b", mergeSlashes: false));
+    }
+
     [Theory]
     [InlineData("10", 10L)]
     [InlineData("10k", 10L * 1024)]

@@ -21,6 +21,28 @@ public sealed class ConfigFormatTests
     }
 
     [Fact]
+    public void SharesUnchangedBranchesAndPreservesIncludeOrder()
+    {
+        using var dir = new TempDir();
+        dir.Write("main.conf", "events {} http { server { listen 8080; include extra.conf; index index.html; } }");
+        dir.Write("extra.conf", "root html;");
+        var format = new TrackingFormat();
+        var document = ConfigLoader.Load("main.conf", dir.Path, formats: [format]);
+
+        Assert.Same(format.Original.First("events"), document.Root.First("events"));
+        var server = document.Root.First("http")!.Block!.First("server")!.Block!;
+        Assert.Equal(["listen", "root", "index"], server.Directives.Select(d => d.Name));
+    }
+
+    private sealed class TrackingFormat : IConfigFormat
+    {
+        public ConfigBlock Original { get; private set; } = ConfigBlock.Empty;
+        public string Name => "tracking";
+        public bool CanParse(string path) => Path.GetFileName(path) == "main.conf";
+        public ConfigBlock Parse(string content, string fileName) => Original = ConfigLoader.ParseText(content, fileName);
+    }
+
+    [Fact]
     public void KeepsNginxFormatAsFallback()
     {
         using var dir = new TempDir();

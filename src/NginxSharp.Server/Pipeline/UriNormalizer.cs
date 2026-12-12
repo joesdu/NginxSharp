@@ -31,6 +31,13 @@ public static class UriNormalizer
             return null;
         }
 
+        // Decoding can introduce both dot segments and repeated separators.
+        if (!decoded.Contains("/.", StringComparison.Ordinal) &&
+            (!mergeSlashes || !decoded.Contains("//", StringComparison.Ordinal)))
+        {
+            return decoded;
+        }
+
         var segments = new List<string>();
         var parts = decoded[1..].Split('/');
         var trailingSlash = decoded.EndsWith('/') || decoded.EndsWith("/.", StringComparison.Ordinal) || decoded.EndsWith("/..", StringComparison.Ordinal);

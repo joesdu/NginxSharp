@@ -103,22 +103,33 @@ public sealed class ConfigLoader
 
         private ConfigBlock ExpandIncludes(ConfigBlock block, int depth)
         {
-            List<Directive> directives = [];
-            foreach (var directive in block.Directives)
+            // Copy only the branches that actually contain an include.
+            List<Directive>? expanded = null;
+            var source = block.Directives;
+            for (var i = 0; i < source.Count; i++)
             {
+                var directive = source[i];
                 if (directive.Name == "include" && !directive.IsBlock)
                 {
-                    directives.AddRange(Include(directive, depth));
+                    expanded ??= [.. source.Take(i)];
+                    expanded.AddRange(Include(directive, depth));
                     continue;
                 }
 
-                var child = directive.Block is null ? null : ExpandIncludes(directive.Block, depth);
-                directives.Add(child is null
-                    ? directive
-                    : new Directive(directive.Name, [.. directive.Args], [.. directive.Quoted], child, directive.Location));
+                if (directive.Block is { } child)
+                {
+                    var updated = ExpandIncludes(child, depth);
+                    if (!ReferenceEquals(updated, child))
+                    {
+                        expanded ??= [.. source.Take(i)];
+                        directive = new Directive(directive.Name, [.. directive.Args], [.. directive.Quoted], updated, directive.Location);
+                    }
+                }
+
+                expanded?.Add(directive);
             }
 
-            return new ConfigBlock(directives);
+            return expanded is null ? block : new ConfigBlock(expanded);
         }
 
         private List<Directive> Include(Directive directive, int depth)
