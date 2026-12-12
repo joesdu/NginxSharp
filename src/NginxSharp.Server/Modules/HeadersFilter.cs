@@ -13,6 +13,13 @@ public static class HeadersFilter
 
     public static readonly string ProductVersion = typeof(HeadersFilter).Assembly.GetName().Version?.ToString(3) ?? "0.1.2";
 
+    internal static string ServerSignature(string tokens) => tokens switch
+    {
+        "on" or "build" => $"{ProductName}/{ProductVersion}",
+        "off" or "" => ProductName,
+        _ => tokens,
+    };
+
     public static void Apply(RequestContext ctx)
     {
         var loc = ctx.Location ?? ctx.Server?.DefaultLocation;
@@ -21,18 +28,11 @@ public static class HeadersFilter
         var status = response.StatusCode;
         ctx.Status = status;
 
+        headers.Server = ServerSignature(loc?.ServerTokens ?? "on");
         if (loc is null)
         {
-            headers.Server = $"{ProductName}/{ProductVersion}";
             return;
         }
-
-        headers.Server = loc.ServerTokens switch
-        {
-            "on" or "build" => $"{ProductName}/{ProductVersion}",
-            "off" or "" => ProductName,
-            var custom => custom,
-        };
 
         ApplyCharset(loc, response);
 

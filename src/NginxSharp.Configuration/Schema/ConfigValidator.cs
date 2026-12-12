@@ -38,6 +38,11 @@ public static class ConfigValidator
                 throw new ConfigException($"invalid value \"{d.Args[0]}\" in \"{d.Name}\" directive, it must be \"on\" or \"off\"", d);
             }
 
+            if (d.Name == "server_tokens" && d.Args[0].Any(c => c is < ' ' or > '~'))
+            {
+                throw new ConfigException("\"server_tokens\" must contain only printable ASCII characters", d);
+            }
+
             if (!spec.Repeatable && !seen.Add(d.Name))
             {
                 throw ConfigException.Duplicate(d);

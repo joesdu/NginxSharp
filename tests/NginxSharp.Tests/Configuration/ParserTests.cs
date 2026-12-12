@@ -3,9 +3,10 @@ using NginxSharp.Configuration.Schema;
 
 namespace NginxSharp.Tests.Configuration;
 
-public class ParserTests
+[TestClass]
+public sealed class ParserTests
 {
-    [Fact]
+    [TestMethod]
     public void ParsesSimpleAndBlockDirectives()
     {
         var root = ConfigLoader.ParseText("""
@@ -15,13 +16,13 @@ public class ParserTests
             }
             """);
 
-        Assert.Equal(["worker_processes", "http"], root.Directives.Select(d => d.Name));
+        CollectionAssert.AreEqual(new[] { "worker_processes", "http" }, root.Directives.Select(d => d.Name).ToArray());
         var server = root.First("http")!.Block!.First("server")!;
-        Assert.Equal(["a.com", "b.com"], server.Block!.First("server_name")!.Args);
-        Assert.Equal(3, server.Location.Line);
+        CollectionAssert.AreEqual(new[] { "a.com", "b.com" }, server.Block!.First("server_name")!.Args.ToArray());
+        Assert.AreEqual(3, server.Location.Line);
     }
 
-    [Fact]
+    [TestMethod]
     public void HandlesQuotesEscapesCommentsAndVariables()
     {
         var root = ConfigLoader.ParseText("""
@@ -32,33 +33,33 @@ public class ParserTests
             """);
 
         var lf = root.First("log_format")!;
-        Assert.Equal(["main", "$remote_addr \"$request\"", "a\"b", "x\\;y"], lf.Args);
-        Assert.Equal([false, true, true, false], lf.Quoted);
-        Assert.Equal(["${foo}bar", "${x}"], root.First("set")!.Args);
-        Assert.Equal("line1\nline2", root.First("return")!.Args[1]);
+        CollectionAssert.AreEqual(new[] { "main", "$remote_addr \"$request\"", "a\"b", "x\\;y" }, lf.Args.ToArray());
+        CollectionAssert.AreEqual(new[] { false, true, true, false }, lf.Quoted.ToArray());
+        CollectionAssert.AreEqual(new[] { "${foo}bar", "${x}" }, root.First("set")!.Args.ToArray());
+        Assert.AreEqual("line1\nline2", root.First("return")!.Args[1]);
     }
 
-    [Fact]
+    [TestMethod]
     public void SplitsIfConditionTokensLikeNginx()
     {
         var root = ConfigLoader.ParseText("""if ($request_method = "POST") { return 405; }""");
         var d = root.First("if")!;
-        Assert.Equal(["($request_method", "=", "POST", ")"], d.Args);
+        CollectionAssert.AreEqual(new[] { "($request_method", "=", "POST", ")" }, d.Args.ToArray());
     }
 
-    [Theory]
-    [InlineData("http { server { }", "unexpected end of file, expecting \"}\"")]
-    [InlineData("}", "unexpected \"}\"")]
-    [InlineData("listen 80", "unexpected end of file, expecting \";\" or \"}\"")]
-    [InlineData("a \"b\"c;", "unexpected \"c\"")]
+    [TestMethod]
+    [DataRow("http { server { }", "unexpected end of file, expecting \"}\"")]
+    [DataRow("}", "unexpected \"}\"")]
+    [DataRow("listen 80", "unexpected end of file, expecting \";\" or \"}\"")]
+    [DataRow("a \"b\"c;", "unexpected \"c\"")]
     public void ReportsSyntaxErrors(string text, string message)
     {
-        var ex = Assert.Throws<ConfigException>(() => ConfigLoader.ParseText(text, "test.conf"));
-        Assert.Equal(message, ex.Detail);
+        var ex = Assert.ThrowsExactly<ConfigException>(() => ConfigLoader.ParseText(text, "test.conf"));
+        Assert.AreEqual(message, ex.Detail);
         Assert.StartsWith(message + " in test.conf:", ex.Message);
     }
 
-    [Fact]
+    [TestMethod]
     public void ExpandsIncludesWithGlobsRelativeToConfDirectory()
     {
         using var dir = new TempDir();
@@ -70,38 +71,39 @@ public class ParserTests
         var doc = ConfigLoader.Load("conf/nginx.conf", dir.Path);
 
         var http = doc.Root.First("http")!.Block!;
-        Assert.Equal(["server", "server", "types"], http.Directives.Select(d => d.Name));
-        Assert.Equal("80", http.Directives[0].Block!.First("listen")!.Args[0]);
-        Assert.Equal(4, doc.Files.Count);
+        CollectionAssert.AreEqual(new[] { "server", "server", "types" }, http.Directives.Select(d => d.Name).ToArray());
+        Assert.AreEqual("80", http.Directives[0].Block!.First("listen")!.Args[0]);
+        Assert.AreEqual(4, doc.Files.Count);
         Assert.Contains("# configuration file", ConfigDumper.Dump(doc), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public void MissingIncludeIsAnError()
     {
         using var dir = new TempDir();
         dir.Write("conf/nginx.conf", "include missing.conf;");
-        var ex = Assert.Throws<ConfigException>(() => ConfigLoader.Load("conf/nginx.conf", dir.Path));
+        var ex = Assert.ThrowsExactly<ConfigException>(() => ConfigLoader.Load("conf/nginx.conf", dir.Path));
         Assert.Contains("missing.conf", ex.Message, StringComparison.Ordinal);
         Assert.Contains("No such file", ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public void GlobalDirectivesFromCommandLineAreAppended()
     {
         using var dir = new TempDir();
         dir.Write("conf/nginx.conf", "events {}");
         var doc = ConfigLoader.Load("conf/nginx.conf", dir.Path, "pid run/x.pid;");
-        Assert.Equal("run/x.pid", doc.Root.First("pid")!.Args[0]);
+        Assert.AreEqual("run/x.pid", doc.Root.First("pid")!.Args[0]);
     }
 
-    [Theory]
-    [InlineData("foo bar;", "unknown directive \"foo\"")]
-    [InlineData("http { proxy_pass http://a; }", "\"proxy_pass\" directive is not allowed here")]
-    [InlineData("http { server { listen; } }", "invalid number of arguments in \"listen\" directive")]
-    [InlineData("http { gzip maybe; }", "invalid value \"maybe\" in \"gzip\" directive, it must be \"on\" or \"off\"")]
-    [InlineData("pid a; pid b;", "\"pid\" directive is duplicate")]
-    [InlineData("http { server { location / { location @x {} } } }", null)]
+    [TestMethod]
+    [DataRow("foo bar;", "unknown directive \"foo\"")]
+    [DataRow("http { server_tokens 'Apple\\r\\nOther'; }", "\"server_tokens\" must contain only printable ASCII characters")]
+    [DataRow("http { proxy_pass http://a; }", "\"proxy_pass\" directive is not allowed here")]
+    [DataRow("http { server { listen; } }", "invalid number of arguments in \"listen\" directive")]
+    [DataRow("http { gzip maybe; }", "invalid value \"maybe\" in \"gzip\" directive, it must be \"on\" or \"off\"")]
+    [DataRow("pid a; pid b;", "\"pid\" directive is duplicate")]
+    [DataRow("http { server { location / { location @x {} } } }", null)]
     public void ValidatesDirectives(string text, string? message)
     {
         var root = ConfigLoader.ParseText(text);
@@ -111,32 +113,32 @@ public class ParserTests
             return;
         }
 
-        var ex = Assert.Throws<ConfigException>(() => ConfigValidator.Validate(root, []));
-        Assert.Equal(message, ex.Detail);
+        var ex = Assert.ThrowsExactly<ConfigException>(() => ConfigValidator.Validate(root, []));
+        Assert.AreEqual(message, ex.Detail);
     }
 
-    [Theory]
-    [InlineData("limit_conn concurrent 2;")]
-    [InlineData("auth_request /auth;")]
-    [InlineData("proxy_cache_background_update on;")]
+    [TestMethod]
+    [DataRow("limit_conn concurrent 2;")]
+    [DataRow("auth_request /auth;")]
+    [DataRow("proxy_cache_background_update on;")]
     public void RejectsUnsupportedPoliciesInsteadOfIgnoringThem(string policy)
     {
         var root = ConfigLoader.ParseText("http { " + policy + " }");
-        var error = Assert.Throws<ConfigException>(() => ConfigValidator.Validate(root, []));
+        var error = Assert.ThrowsExactly<ConfigException>(() => ConfigValidator.Validate(root, []));
         Assert.Contains("cannot be safely ignored", error.Detail, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public void UnsupportedDirectivesProduceWarnings()
     {
         var root = ConfigLoader.ParseText("http { limit_rate 1m; }");
         List<ConfigDiagnostic> diagnostics = [];
         ConfigValidator.Validate(root, diagnostics);
-        var warning = Assert.Single(diagnostics);
-        Assert.Equal(DiagnosticLevel.Warn, warning.Level);
+        var warning = Assert.ContainsSingle(diagnostics);
+        Assert.AreEqual(DiagnosticLevel.Warn, warning.Level);
     }
 
-    [Fact]
+    [TestMethod]
     public void UpstreamServerAndHttpServerAreDistinguishedByContext()
     {
         var root = ConfigLoader.ParseText("http { upstream b { server 127.0.0.1:81 weight=2; } server { listen 80; } }");

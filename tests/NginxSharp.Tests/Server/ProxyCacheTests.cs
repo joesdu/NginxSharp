@@ -4,43 +4,44 @@ using NginxSharp.Server.Modules.Proxy;
 
 namespace NginxSharp.Tests.Server;
 
-public class ProxyCacheTests
+[TestClass]
+public sealed class ProxyCacheTests(TestContext testContext)
 {
-    [Theory]
-    [InlineData("proxy_cache unknown;")]
-    [InlineData("proxy_cache_path cache keys_zone=z:1m levels=1:2;")]
-    [InlineData("proxy_cache_path cache keys_zone=z:1m max_size=0;")]
-    [InlineData("proxy_cache_path cache keys_zone=z:1m inactive=0;")]
-    [InlineData("proxy_cache_path cache keys_zone=z:1m; proxy_cache_path other keys_zone=z:1m;")]
-    [InlineData("proxy_cache_valid any 1m;")]
-    [InlineData("proxy_cache_valid 404 1m;")]
-    [InlineData("proxy_cache_bypass $unknown;")]
+    [TestMethod]
+    [DataRow("proxy_cache unknown;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m levels=1:2;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m max_size=0;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m inactive=0;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m; proxy_cache_path other keys_zone=z:1m;")]
+    [DataRow("proxy_cache_valid any 1m;")]
+    [DataRow("proxy_cache_valid 404 1m;")]
+    [DataRow("proxy_cache_bypass $unknown;")]
     public void RejectsUnsupportedCacheSettings(string directives)
     {
         using var dir = new TempDir();
-        Assert.Throws<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directives} server {{ listen 8080; }} }}", dir));
+        Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directives} server {{ listen 8080; }} }}", dir));
     }
 
-    [Fact]
+    [TestMethod]
     public void EvictsLeastRecentlyUsedAndNeverReturnsExpiredEntries()
     {
         var zone = new ProxyCacheZone(4096, 200, TimeSpan.FromMinutes(1));
         var entry = new CachedResponse(new byte[100], [], Stopwatch.GetTimestamp(), TimeSpan.FromMinutes(1), 100);
         zone.Store("a", entry);
         zone.Store("b", entry);
-        Assert.Same(entry, zone.Get("a"));
+        Assert.AreSame(entry, zone.Get("a"));
         zone.Store("c", entry);
-        Assert.Null(zone.Get("b"));
-        Assert.Same(entry, zone.Get("a"));
+        Assert.IsNull(zone.Get("b"));
+        Assert.AreSame(entry, zone.Get("a"));
         zone.Store("expired", entry with { Started = Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency });
-        Assert.Null(zone.Get("expired"));
-        Assert.False(zone.Reserve(201));
+        Assert.IsNull(zone.Get("expired"));
+        Assert.IsFalse(zone.Reserve(201));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CachesCompletePublicGetsOnlyAndReappliesResponseFilters()
     {
-        var token = TestContext.Current.CancellationToken;
+        var token = testContext.CancellationToken;
         var front = TestConfig.FreePort();
         var back = TestConfig.FreePort();
         await using var server = await RunningServer.StartAsync($$"""
@@ -75,15 +76,15 @@ public class ProxyCacheTests
         using var client = RunningServer.Client(front);
         using var first = await client.GetAsync("/asset", token);
         var body = await first.Content.ReadAsStringAsync(token);
-        Assert.Equal("MISS", Assert.Single(first.Headers.GetValues("X-Cache")));
+        Assert.AreEqual("MISS", Assert.ContainsSingle(first.Headers.GetValues("X-Cache")));
         using var hit = await client.GetAsync("/asset", token);
-        Assert.Equal(body, await hit.Content.ReadAsStringAsync(token));
-        Assert.Equal("HIT", Assert.Single(hit.Headers.GetValues("X-Cache")));
-        Assert.NotEqual(Assert.Single(first.Headers.GetValues("X-Id")), Assert.Single(hit.Headers.GetValues("X-Id")));
-        Assert.NotEqual(body, await client.GetStringAsync("/asset?v=2", token));
+        Assert.AreEqual(body, await hit.Content.ReadAsStringAsync(token));
+        Assert.AreEqual("HIT", Assert.ContainsSingle(hit.Headers.GetValues("X-Cache")));
+        Assert.AreNotEqual(Assert.ContainsSingle(first.Headers.GetValues("X-Id")), Assert.ContainsSingle(hit.Headers.GetValues("X-Id")));
+        Assert.AreNotEqual(body, await client.GetStringAsync("/asset?v=2", token));
         foreach (var path in (string[])["/off", "/stream", "/key", "/asset?skip=1", "/private", "/vary", "/cookie", "/no"])
         {
-            Assert.NotEqual(await client.GetStringAsync(path, token), await client.GetStringAsync(path, token));
+            Assert.AreNotEqual(await client.GetStringAsync(path, token), await client.GetStringAsync(path, token));
         }
 
         foreach (var header in (string[])["Cookie", "Authorization", "Range", "If-None-Match", "Cache-Control"])
@@ -91,10 +92,10 @@ public class ProxyCacheTests
             using var request = new HttpRequestMessage(HttpMethod.Get, "/asset");
             request.Headers.TryAddWithoutValidation(header, "test");
             using var response = await client.SendAsync(request, token);
-            Assert.Equal("BYPASS", Assert.Single(response.Headers.GetValues("X-Cache")));
+            Assert.AreEqual("BYPASS", Assert.ContainsSingle(response.Headers.GetValues("X-Cache")));
         }
 
         using var post = await client.PostAsync("/asset", null, token);
-        Assert.Equal("BYPASS", Assert.Single(post.Headers.GetValues("X-Cache")));
+        Assert.AreEqual("BYPASS", Assert.ContainsSingle(post.Headers.GetValues("X-Cache")));
     }
 }

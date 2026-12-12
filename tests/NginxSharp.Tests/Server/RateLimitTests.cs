@@ -5,28 +5,29 @@ using NginxSharp.Server.Variables;
 
 namespace NginxSharp.Tests.Server;
 
-public class RateLimitTests
+[TestClass]
+public sealed class RateLimitTests(TestContext testContext)
 {
     private static RateZone Zone(string name, int rate = 1, long size = 32768) =>
         new(name, ComplexValue.Parse("$binary_remote_addr", new VariableRegistry()), size, rate, 1000);
 
     private static RateLimitSettings Limits(params RateRule[] rules) => new(rules, 503, false, DiagnosticLevel.Error);
 
-    [Fact]
+    [TestMethod]
     public void BurstDrainsAndRejectedRequestsDoNotConsumeOtherZones()
     {
         var slow = Zone("slow");
         var fast = Zone("fast", 2);
         var limits = Limits(new RateRule(fast, 3, 0), new RateRule(slow, 2, 1));
-        Assert.Equal(0, limits.Reserve(["a", "b"], 0).Wait);
-        Assert.Equal(500, limits.Reserve(["a", "b"], 0).Wait);
-        Assert.Equal(900, limits.Reserve(["a", "b"], 100).Wait);
-        Assert.Equal(-1, limits.Reserve(["new", "b"], 200).Wait);
-        Assert.Equal(0, limits.Reserve(["new", ""], 200).Wait);
-        Assert.Equal(0, limits.Reserve(["a", "b"], 3000).Wait);
+        Assert.AreEqual(0, limits.Reserve(["a", "b"], 0).Wait);
+        Assert.AreEqual(500, limits.Reserve(["a", "b"], 0).Wait);
+        Assert.AreEqual(900, limits.Reserve(["a", "b"], 100).Wait);
+        Assert.AreEqual(-1, limits.Reserve(["new", "b"], 200).Wait);
+        Assert.AreEqual(0, limits.Reserve(["new", ""], 200).Wait);
+        Assert.AreEqual(0, limits.Reserve(["a", "b"], 3000).Wait);
     }
 
-    [Fact]
+    [TestMethod]
     public void ConcurrentBurstIsBoundedAndLeastRecentlyUsedKeysAreEvicted()
     {
         var limits = Limits(new RateRule(Zone("small", size: 260), 2, int.MaxValue));
@@ -38,28 +39,28 @@ public class RateLimitTests
                 Interlocked.Increment(ref passed);
             }
         });
-        Assert.Equal(3, passed);
-        Assert.Equal(0, limits.Reserve(["b"], 0).Wait);
-        Assert.Equal(0, limits.Reserve(["c"], 0).Wait);
-        Assert.Equal(0, limits.Reserve(["a"], 0).Wait);
+        Assert.AreEqual(3, passed);
+        Assert.AreEqual(0, limits.Reserve(["b"], 0).Wait);
+        Assert.AreEqual(0, limits.Reserve(["c"], 0).Wait);
+        Assert.AreEqual(0, limits.Reserve(["a"], 0).Wait);
     }
 
-    [Theory]
-    [InlineData("limit_req zone=unknown;")]
-    [InlineData("limit_req zone=z; limit_req zone=z;")]
-    [InlineData("limit_req zone=z burst=0;")]
-    [InlineData("limit_req zone=z delay=1 nodelay;")]
-    [InlineData("limit_req_status 399;")]
-    [InlineData("limit_req_log_level crit;")]
-    [InlineData("limit_req_zone $uri zone=other:32k rate=0r/m;")]
-    [InlineData("limit_req_zone $uri zone=z:32k rate=2r/s;")]
+    [TestMethod]
+    [DataRow("limit_req zone=unknown;")]
+    [DataRow("limit_req zone=z; limit_req zone=z;")]
+    [DataRow("limit_req zone=z burst=0;")]
+    [DataRow("limit_req zone=z delay=1 nodelay;")]
+    [DataRow("limit_req_status 399;")]
+    [DataRow("limit_req_log_level crit;")]
+    [DataRow("limit_req_zone $uri zone=other:32k rate=0r/m;")]
+    [DataRow("limit_req_zone $uri zone=z:32k rate=2r/s;")]
     public void InvalidLimitsFailCompilation(string directive)
     {
         using var dir = new TempDir();
-        Assert.Throws<ConfigException>(() => TestConfig.Compile($$"""events {} http { limit_req_zone $uri zone=z:32k rate=1r/s; {{directive}} server {} }""", dir));
+        Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($$"""events {} http { limit_req_zone $uri zone=z:32k rate=1r/s; {{directive}} server {} }""", dir));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PreaccessInheritsRulesAndReportsDryRunWithoutBlocking()
     {
         var port = TestConfig.FreePort();
@@ -82,9 +83,9 @@ public class RateLimitTests
         using var client = RunningServer.Client(port);
         async Task Check(string uri, HttpStatusCode code, string? expected)
         {
-            using var response = await client.GetAsync(uri, TestContext.Current.CancellationToken);
-            Assert.Equal(code, response.StatusCode);
-            Assert.Equal(expected, response.Headers.TryGetValues("X-Limit", out var values) ? Assert.Single(values) : null);
+            using var response = await client.GetAsync(uri, testContext.CancellationToken);
+            Assert.AreEqual(code, response.StatusCode);
+            Assert.AreEqual(expected, response.Headers.TryGetValues("X-Limit", out var values) ? Assert.ContainsSingle(values) : null);
         }
 
         await Check("/early", HttpStatusCode.NoContent, null);

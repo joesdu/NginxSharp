@@ -5,14 +5,15 @@ using Microsoft.AspNetCore.Http;
 
 namespace NginxSharp.Tests.Server;
 
-public class ProxyBufferingTests
+[TestClass]
+public sealed class ProxyBufferingTests(TestContext testContext)
 {
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private CancellationToken Token => testContext.CancellationToken;
 
-    [Theory]
-    [InlineData("on", false, false)]
-    [InlineData("off", false, true)]
-    [InlineData("on", true, true)]
+    [TestMethod]
+    [DataRow("on", false, false)]
+    [DataRow("off", false, true)]
+    [DataRow("on", true, true)]
     public async Task ProxyResponseBuffering(string mode, bool events, bool streams)
     {
         var front = TestConfig.FreePort();
@@ -48,12 +49,12 @@ public class ProxyBufferingTests
                 var response = await pending.WaitAsync(TimeSpan.FromSeconds(5), Token);
                 var stream = await response.Content.ReadAsStreamAsync(Token);
                 await stream.ReadExactlyAsync(first, Token);
-                Assert.Equal("first"u8.ToArray(), first);
+                CollectionAssert.AreEqual("first"u8.ToArray(), first);
             }
             else
             {
                 await Task.Delay(150, Token);
-                Assert.False(pending.IsCompleted);
+                Assert.IsFalse(pending.IsCompleted);
             }
         }
         finally
@@ -63,13 +64,13 @@ public class ProxyBufferingTests
 
         using var result = await pending;
         using var reader = new StreamReader(await result.Content.ReadAsStreamAsync(Token));
-        Assert.Equal(streams ? "last" : "firstlast", await reader.ReadToEndAsync(Token));
+        Assert.AreEqual(streams ? "last" : "firstlast", await reader.ReadToEndAsync(Token));
     }
 
-    [Theory]
-    [InlineData("on", "1.1", false)]
-    [InlineData("off", "1.1", true)]
-    [InlineData("off", "1.0", false)]
+    [TestMethod]
+    [DataRow("on", "1.1", false)]
+    [DataRow("off", "1.1", true)]
+    [DataRow("off", "1.0", false)]
     public async Task ProxyChunkedUpload(string mode, string version, bool streams)
     {
         var front = TestConfig.FreePort();
@@ -103,7 +104,7 @@ public class ProxyBufferingTests
         else
         {
             await Task.Delay(150, Token);
-            Assert.False(seen.Task.IsCompleted);
+            Assert.IsFalse(seen.Task.IsCompleted);
         }
 
         await socket.WriteAsync("3\r\ndef\r\n0\r\n\r\n"u8.ToArray(), Token);
@@ -111,7 +112,7 @@ public class ProxyBufferingTests
         Assert.Contains("abcdef", await reader.ReadToEndAsync(Token).WaitAsync(TimeSpan.FromSeconds(5), Token), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProxySpillAndTimeoutBeforeCommit()
     {
         var front = TestConfig.FreePort();
@@ -142,8 +143,8 @@ public class ProxyBufferingTests
         Random.Shared.NextBytes(bytes);
         using var body = new ByteArrayContent(bytes);
         using var result = await client.PostAsync("/", body, Token);
-        Assert.Equal(bytes, await result.Content.ReadAsByteArrayAsync(Token));
+        CollectionAssert.AreEqual(bytes, await result.Content.ReadAsByteArrayAsync(Token));
         using var stalled = await client.GetAsync("/stall", Token);
-        Assert.Equal(HttpStatusCode.GatewayTimeout, stalled.StatusCode);
+        Assert.AreEqual(HttpStatusCode.GatewayTimeout, stalled.StatusCode);
     }
 }

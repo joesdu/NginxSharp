@@ -20,7 +20,7 @@ This rule applies to every AI coding tool and agent (Devin, Claude, Copilot, Cur
 
 ## Commands
 - Build: `dotnet build`
-- Test: `dotnet test`. This uses Microsoft Testing Platform via `global.json` and xUnit v3. Filter with `dotnet test -- --filter-method "*Name*"`.
+- Test: `dotnet test`. This uses Microsoft.Testing.Platform via `global.json` and MSTest. Filter with `dotnet test -- --filter "FullyQualifiedName~ParserTests"`.
 - Run: `src/NginxSharp.Cli/bin/Debug/net11.0/nginxsharp.exe -p <prefix>`. The prefix defaults to the executable's directory, so `conf/` and `html/` are copied next to it.
 - Config test: `nginxsharp -t` / `-T`. Signals: `nginxsharp -s reload|stop|quit|reopen`, delivered over the named pipe `nginxsharp-<pid>`.
 - Publish: `dotnet publish src/NginxSharp.Cli -c Release -o artifacts/publish`

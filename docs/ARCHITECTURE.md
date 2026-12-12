@@ -34,7 +34,7 @@ NginxSharp.slnx
 │  │   ├─ Logging/                # error_log、access_log
 │  │   └─ Hosting/                # Kestrel 监听、TLS SNI、热重载、控制通道
 │  └─ NginxSharp.Cli/             # 可执行文件 nginxsharp（兼容 nginx 的命令行参数）
-├─ tests/NginxSharp.Tests/        # xUnit v3：解析、匹配、变量、端到端 HTTP
+├─ tests/NginxSharp.Tests/        # MSTest：解析、匹配、变量、端到端 HTTP
 ├─ conf/                          # nginx.conf、mime.types 默认配置
 └─ html/                          # index.html、50x.html
 ```

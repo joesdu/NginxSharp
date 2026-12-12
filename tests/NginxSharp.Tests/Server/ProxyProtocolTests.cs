@@ -5,12 +5,13 @@ using System.Text;
 
 namespace NginxSharp.Tests.Server;
 
-public class ProxyProtocolTests
+[TestClass]
+public sealed class ProxyProtocolTests(TestContext testContext)
 {
     private const string Request = "GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n";
     private const string Signature = "0D0A0D0A000D0A515549540A";
 
-    [Fact]
+    [TestMethod]
     public async Task BinaryHeaderPrecedesTlsAndDoesNotChangePeer()
     {
         var port = TestConfig.FreePort();
@@ -22,7 +23,7 @@ public class ProxyProtocolTests
                 return 200 "$scheme|$remote_addr|$proxy_protocol_addr|$proxy_protocol_port";
             } }
             """, dir => TlsTests.WriteSelfSigned(dir, "a", "a.test"));
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
         using var client = new TcpClient();
@@ -39,7 +40,7 @@ public class ProxyProtocolTests
         Assert.Contains("https|127.0.0.1|2001:db8::1|12345", await reader.ReadToEndAsync(token), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task WildcardReloadUsesExactGroupAndMergesVirtualHosts()
     {
         var port = TestConfig.FreePort();
@@ -53,36 +54,36 @@ public class ProxyProtocolTests
         await using var server = await RunningServer.StartAsync(Config("proxy_protocol", ""));
         Assert.Contains("exact||", await SendAsync(port, []), StringComparison.Ordinal);
         server.Dir.Write("conf/nginx.conf", Config("", "proxy_protocol"));
-        Assert.Null(await server.Host.ReloadAsync());
-        Assert.Empty(await SendAsync(port, []));
+        Assert.IsNull(await server.Host.ReloadAsync());
+        Assert.AreEqual(string.Empty, await SendAsync(port, []));
         Assert.Contains("exact|192.0.2.8|12345", await SendAsync(port, Convert.FromHexString(Signature + "2111000CC00002087F00000130390050")), StringComparison.Ordinal);
         Assert.Contains("exact|2001:db8::1|123", await SendAsync(port, "PROXY TCP6 2001:db8::1 ::1 123 80\r\n"u8.ToArray()), StringComparison.Ordinal);
         Assert.Contains("exact||", await SendAsync(port, "PROXY UNKNOWN\r\n"u8.ToArray()), StringComparison.Ordinal);
         Assert.Contains("exact||", await SendAsync(port, Convert.FromHexString(Signature + "20000002ABCD")), StringComparison.Ordinal);
         server.Dir.Write("conf/nginx.conf", Config("", ""));
-        Assert.Null(await server.Host.ReloadAsync());
-        Assert.False(Assert.Single(server.Host.Bindings).ProxyProtocol);
+        Assert.IsNull(await server.Host.ReloadAsync());
+        Assert.IsFalse(Assert.ContainsSingle(server.Host.Bindings).ProxyProtocol);
         Assert.Contains("exact||", await SendAsync(port, []), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task MalformedOrOversizedHeadersNeverReachHttp()
     {
         var port = TestConfig.FreePort();
         await using var server = await RunningServer.StartAsync($$"""
             events {} http { server { listen 127.0.0.1:{{port}} proxy_protocol; return 200 ok; } }
             """);
-        Assert.Empty(await SendAsync(port, "PROXY TCP4 127.1 127.0.0.1 1 2\r\n"u8.ToArray()));
-        Assert.Empty(await SendAsync(port, "PROXY TCP4 127.0.0.1 ::1 1 2\r\n"u8.ToArray()));
-        Assert.Empty(await SendAsync(port, "PROXY TCP4 127.0.0.1 127.0.0.1 1 65536\r\n"u8.ToArray()));
-        Assert.Empty(await SendAsync(port, Encoding.ASCII.GetBytes("PROXY UNKNOWN " + new string('x', 110) + "\r\n")));
-        Assert.Empty(await SendAsync(port, Convert.FromHexString(Signature + "21110000")));
-        Assert.Empty(await SendAsync(port, Convert.FromHexString(Signature + "2111FFFF")));
+        Assert.AreEqual(string.Empty, await SendAsync(port, "PROXY TCP4 127.1 127.0.0.1 1 2\r\n"u8.ToArray()));
+        Assert.AreEqual(string.Empty, await SendAsync(port, "PROXY TCP4 127.0.0.1 ::1 1 2\r\n"u8.ToArray()));
+        Assert.AreEqual(string.Empty, await SendAsync(port, "PROXY TCP4 127.0.0.1 127.0.0.1 1 65536\r\n"u8.ToArray()));
+        Assert.AreEqual(string.Empty, await SendAsync(port, Encoding.ASCII.GetBytes("PROXY UNKNOWN " + new string('x', 110) + "\r\n")));
+        Assert.AreEqual(string.Empty, await SendAsync(port, Convert.FromHexString(Signature + "21110000")));
+        Assert.AreEqual(string.Empty, await SendAsync(port, Convert.FromHexString(Signature + "2111FFFF")));
     }
 
-    private static async Task<string> SendAsync(int port, byte[] prefix)
+    private async Task<string> SendAsync(int port, byte[] prefix)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, deadline.Token);

@@ -4,7 +4,8 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace NginxSharp.Tests.Server;
 
-public class TlsTests
+[TestClass]
+public sealed class TlsTests(TestContext testContext)
 {
     internal static void WriteSelfSigned(TempDir dir, string name, string host)
     {
@@ -18,7 +19,7 @@ public class TlsTests
         dir.Write($"conf/{name}.key", key.ExportPkcs8PrivateKeyPem());
     }
 
-    [Fact]
+    [TestMethod]
     public async Task TerminatesTlsAndSelectsCertificateBySni()
     {
         var port = TestConfig.FreePort();
@@ -71,24 +72,24 @@ public class TlsTests
                 },
             };
             using var client = new HttpClient(handler);
-            var body = await client.GetStringAsync($"https://{host}:{port}/", TestContext.Current.CancellationToken);
+            var body = await client.GetStringAsync($"https://{host}:{port}/", testContext.CancellationToken);
             return (body, subject!);
         }
 
         var a = await FetchAsync("a.test");
-        Assert.Equal("a https a.test", a.Body);
-        Assert.Equal("CN=a.test", a.Subject);
+        Assert.AreEqual("a https a.test", a.Body);
+        Assert.AreEqual("CN=a.test", a.Subject);
 
         var b = await FetchAsync("b.test");
-        Assert.Equal("b on", b.Body);
-        Assert.Equal("CN=b.test", b.Subject);
+        Assert.AreEqual("b on", b.Body);
+        Assert.AreEqual("CN=b.test", b.Subject);
     }
 
-    [Fact]
+    [TestMethod]
     public void MissingCertificateIsAConfigError()
     {
         using var dir = new TempDir();
-        var ex = Assert.Throws<NginxSharp.Configuration.ConfigException>(() =>
+        var ex = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() =>
             TestConfig.Compile("events {} http { server { listen 8443 ssl; } }", dir));
         Assert.Contains("no \"ssl_certificate\" is defined", ex.Message, StringComparison.Ordinal);
     }

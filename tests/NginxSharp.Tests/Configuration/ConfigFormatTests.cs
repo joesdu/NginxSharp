@@ -3,9 +3,10 @@ using NginxSharp.Configuration.Syntax;
 
 namespace NginxSharp.Tests.Configuration;
 
+[TestClass]
 public sealed class ConfigFormatTests
 {
-    [Fact]
+    [TestMethod]
     public void SelectsRegisteredFormatByPath()
     {
         using var dir = new TempDir();
@@ -16,11 +17,11 @@ public sealed class ConfigFormatTests
             dir.Path,
             formats: [new MarkerFormat()]);
 
-        Assert.Equal("events", document.Root.Directives[0].Name);
-        Assert.Equal(Path.Combine("conf", "settings.json"), Path.GetRelativePath(dir.Path, document.Files[0].Path));
+        Assert.AreEqual("events", document.Root.Directives[0].Name);
+        Assert.AreEqual(Path.Combine("conf", "settings.json"), Path.GetRelativePath(dir.Path, document.Files[0].Path));
     }
 
-    [Fact]
+    [TestMethod]
     public void SharesUnchangedBranchesAndPreservesIncludeOrder()
     {
         using var dir = new TempDir();
@@ -29,9 +30,9 @@ public sealed class ConfigFormatTests
         var format = new TrackingFormat();
         var document = ConfigLoader.Load("main.conf", dir.Path, formats: [format]);
 
-        Assert.Same(format.Original.First("events"), document.Root.First("events"));
+        Assert.AreSame(format.Original.First("events"), document.Root.First("events"));
         var server = document.Root.First("http")!.Block!.First("server")!.Block!;
-        Assert.Equal(["listen", "root", "index"], server.Directives.Select(d => d.Name));
+        CollectionAssert.AreEqual(new[] { "listen", "root", "index" }, server.Directives.Select(d => d.Name).ToArray());
     }
 
     private sealed class TrackingFormat : IConfigFormat
@@ -42,7 +43,7 @@ public sealed class ConfigFormatTests
         public ConfigBlock Parse(string content, string fileName) => Original = ConfigLoader.ParseText(content, fileName);
     }
 
-    [Fact]
+    [TestMethod]
     public void KeepsNginxFormatAsFallback()
     {
         using var dir = new TempDir();
@@ -50,7 +51,7 @@ public sealed class ConfigFormatTests
 
         var document = ConfigLoader.Load("conf/nginx.conf", dir.Path, formats: []);
 
-        Assert.Equal("events", document.Root.Directives[0].Name);
+        Assert.AreEqual("events", document.Root.Directives[0].Name);
     }
 
     private sealed class MarkerFormat : IConfigFormat

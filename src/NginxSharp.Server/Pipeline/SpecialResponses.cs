@@ -23,7 +23,7 @@ public static class SpecialResponses
             _ => ReasonPhrases.GetReasonPhrase(status),
         };
         var title = string.IsNullOrEmpty(reason) ? status.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{status} {reason}";
-        var signature = serverTokens is "off" ? HeadersFilter.ProductName : $"{HeadersFilter.ProductName}/{HeadersFilter.ProductVersion}";
+        var signature = System.Net.WebUtility.HtmlEncode(HeadersFilter.ServerSignature(serverTokens));
         var html = $"<html>\r\n<head><title>{title}</title></head>\r\n<body>\r\n<center><h1>{title}</h1></center>\r\n<hr><center>{signature}</center>\r\n</body>\r\n</html>\r\n{MsiePadding}";
         return Encoding.ASCII.GetBytes(html);
     }

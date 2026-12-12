@@ -5,11 +5,12 @@ using NginxSharp.Configuration;
 
 namespace NginxSharp.Tests.Server;
 
-public class RealIpGeoTests
+[TestClass]
+public sealed class RealIpGeoTests(TestContext testContext)
 {
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private CancellationToken Token => testContext.CancellationToken;
 
-    [Fact]
+    [TestMethod]
     public async Task RealIpSelectsTrustedHopsBeforeRewriteAndAccess()
     {
         var port = TestConfig.FreePort();
@@ -33,18 +34,18 @@ public class RealIpGeoTests
         using var client = RunningServer.Client(port);
         client.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.1, 198.51.100.2:9876, 10.1.2.3");
         client.DefaultRequestHeaders.Add("X-Client", "[2001:db8::1]:8443");
-        Assert.Equal("198.51.100.2|198.51.100.2|9876|127.0.0.1|", await client.GetStringAsync("/", Token));
-        Assert.Equal("10.1.2.3", await client.GetStringAsync("/last", Token));
-        Assert.Equal("127.0.0.1", await client.GetStringAsync("/untrusted", Token));
-        Assert.Equal("2001:db8::1|8443", await client.GetStringAsync("/custom", Token));
+        Assert.AreEqual("198.51.100.2|198.51.100.2|9876|127.0.0.1|", await client.GetStringAsync("/", Token));
+        Assert.AreEqual("10.1.2.3", await client.GetStringAsync("/last", Token));
+        Assert.AreEqual("127.0.0.1", await client.GetStringAsync("/untrusted", Token));
+        Assert.AreEqual("2001:db8::1|8443", await client.GetStringAsync("/custom", Token));
         using var denied = await client.GetAsync("/private", Token);
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
         client.DefaultRequestHeaders.Clear();
         client.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.1, invalid");
-        Assert.Equal("127.0.0.1", await client.GetStringAsync("/last", Token));
+        Assert.AreEqual("127.0.0.1", await client.GetStringAsync("/last", Token));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task GeoUsesLongestPrefixIncludesAndExplicitSource()
     {
         var port = TestConfig.FreePort();
@@ -60,15 +61,15 @@ public class RealIpGeoTests
             }
             """, dir => dir.Write("conf/networks.conf", "10.1.2.0/24 local; 10.1.2.3 exact;"));
         using var client = RunningServer.Client(port);
-        Assert.Equal("other|no|unknown", await client.GetStringAsync("/?ip=192.0.2.1", Token));
+        Assert.AreEqual("other|no|unknown", await client.GetStringAsync("/?ip=192.0.2.1", Token));
         client.DefaultRequestHeaders.Add("X-Real-IP", "10.1.2.4");
-        Assert.Equal("local|yes|v6", await client.GetStringAsync("/?ip=2001:db8::7", Token));
+        Assert.AreEqual("local|yes|v6", await client.GetStringAsync("/?ip=2001:db8::7", Token));
         client.DefaultRequestHeaders.Clear();
         client.DefaultRequestHeaders.Add("X-Real-IP", "10.1.2.3");
-        Assert.Equal("exact|no|invalid", await client.GetStringAsync("/?ip=bad", Token));
+        Assert.AreEqual("exact|no|invalid", await client.GetStringAsync("/?ip=bad", Token));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task LimitKeysUseEffectiveAddressOnEachRequest()
     {
         var port = TestConfig.FreePort();
@@ -83,15 +84,15 @@ public class RealIpGeoTests
             """, dir => dir.Write("html/file.txt", "ok"));
         using var client = RunningServer.Client(port);
         client.DefaultRequestHeaders.Add("X-Real-IP", "192.0.2.1");
-        Assert.Equal("ok", await client.GetStringAsync("/file.txt", Token));
+        Assert.AreEqual("ok", await client.GetStringAsync("/file.txt", Token));
         using var rejected = await client.GetAsync("/file.txt", Token);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
         client.DefaultRequestHeaders.Clear();
         client.DefaultRequestHeaders.Add("X-Real-IP", "192.0.2.2");
-        Assert.Equal("ok", await client.GetStringAsync("/file.txt", Token));
+        Assert.AreEqual("ok", await client.GetStringAsync("/file.txt", Token));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ProxyProtocolPreservesOriginalPeer()
     {
         var port = TestConfig.FreePort();
@@ -105,20 +106,20 @@ public class RealIpGeoTests
             """);
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, port, Token);
-        var original = Assert.IsType<IPEndPoint>(client.Client.LocalEndPoint);
+        var original = Assert.IsInstanceOfType<IPEndPoint>(client.Client.LocalEndPoint);
         using var stream = client.GetStream();
         await stream.WriteAsync(Encoding.ASCII.GetBytes($"PROXY TCP4 192.0.2.8 127.0.0.1 12345 {port}\r\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), Token);
         using var reader = new StreamReader(stream);
         Assert.Contains($"192.0.2.8|12345|192.0.2.8|12345|127.0.0.1|{original.Port}", await reader.ReadToEndAsync(Token), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("geo $country { 10.0.0.0/33 invalid; }")]
-    [InlineData("set_real_ip_from 127.1;")]
-    [InlineData("real_ip_recursive maybe;")]
+    [TestMethod]
+    [DataRow("geo $country { 10.0.0.0/33 invalid; }")]
+    [DataRow("set_real_ip_from 127.1;")]
+    [DataRow("real_ip_recursive maybe;")]
     public void InvalidSettingsFailAtLoad(string directive)
     {
         using var dir = new TempDir();
-        Assert.Throws<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directive} server {{ listen 8080; }} }}", dir));
+        Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($"events {{}} http {{ {directive} server {{ listen 8080; }} }}", dir));
     }
 }

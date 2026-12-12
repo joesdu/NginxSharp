@@ -4,9 +4,10 @@ using System.Text;
 
 namespace NginxSharp.Tests.Server;
 
-public sealed class EdgePolicyTests
+[TestClass]
+public sealed class EdgePolicyTests(TestContext testContext)
 {
-    [Fact]
+    [TestMethod]
     public async Task GeoChecksProxySourceAndLimitsRestoredClientsIndependently()
     {
         var port = TestConfig.FreePort();
@@ -27,7 +28,7 @@ public sealed class EdgePolicyTests
 
         async Task<string> RequestAsync(string source)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token);

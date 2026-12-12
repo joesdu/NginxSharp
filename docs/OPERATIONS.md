@@ -71,6 +71,12 @@ location /api/ {
 
 配置相对路径按 nginx 配置文件所在目录（prefix 下的 `conf`）解析。生产环境应明确配置 `error_log`、`access_log`、`client_max_body_size`、TLS 证书和必要的访问控制。
 
+### 自定义 Server 响应头
+
+在 `http`、`server` 或 `location` 中设置 `server_tokens Apple;`，响应即为 `Server: Apple`。下层可覆盖上层；含空格的标识用引号，例如 `server_tokens "Apple Cloud";`。仅支持可打印 ASCII 文本。默认 `on` 和 `build` 显示产品及版本，`off` 只显示 `NginxSharp`。内置错误页和重定向页使用相同标识。`server_name` 仍用于域名匹配，不要再用 `add_header Server` 追加重复值。
+
+执行 `nginxsharp -t` 检查后重载，用 `curl -I http://localhost/` 查看响应头。
+
 ## 5. TLS
 
 使用 PEM 证书和私钥：
