@@ -355,7 +355,7 @@ public sealed class NginxHost : IAsyncDisposable
             return null;
         }
 
-        (ServerConfig? server, System.Text.RegularExpressions.Match _, Util.PcreRegex _) = group.Find(sni?.TrimEnd('.').ToLowerInvariant());
+        ServerConfig server = group.Find(sni?.TrimEnd('.').ToLowerInvariant()).Server;
         return server.Tls?.Certificates.FirstOrDefault()
             ?? group.DefaultServer.Tls?.Certificates.FirstOrDefault()
             ?? group.Servers.Select(s => s.Tls?.Certificates.FirstOrDefault()).FirstOrDefault(c => c is not null);

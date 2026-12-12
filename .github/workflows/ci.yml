@@ -3,7 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -96,3 +99,46 @@ jobs:
           name: nginxsharp-${{ matrix.rid }}
           path: nginxsharp-${{ matrix.rid }}.*
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'release')
+    needs: [build-and-test, native-aot]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish-${{ github.ref }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nginxsharp-*
+          merge-multiple: true
+          path: dist
+      - name: Verify release inputs and attach packages
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/contents/Directory.Build.props?ref=$GITHUB_SHA" --jq .content | base64 -d | grep -F "<Version>${TAG#v}</Version>"
+          packages=(nginxsharp-{linux,linux-musl,osx}-{x64,arm64}.tar.gz nginxsharp-win-{x64,arm64}.zip)
+          sha256sum "${packages[@]}" > SHA256SUMS
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --title "NginxSharp ${TAG#v}" --generate-notes
+          fi
+          for file in "${packages[@]}" SHA256SUMS; do
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            existing=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name==\"$file\") | .digest")
+            if [[ -z "$existing" ]]; then
+              gh release upload "$TAG" "$file"
+              existing=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name==\"$file\") | .digest")
+            fi
+            test "$existing" = "$digest"
+          done
+          if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
+            gh release edit "$TAG" --draft=false
+          fi
