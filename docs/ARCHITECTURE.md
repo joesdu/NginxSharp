@@ -43,6 +43,15 @@ NginxSharp.slnx
 
 ## 3. 配置层（NginxSharp.Configuration）
 
+配置输入与 nginx 语法解析之间通过 `IConfigFormat` 隔离。格式适配器只负责把外部文本转换成统一的 `ConfigBlock` 指令树；`ConfigLoader` 继续统一负责文件读取、include 展开、源文件追踪、校验和诊断。内置 `NginxConfigFormat` 保持现有 `.conf` / `mime.types` 行为，后续 JSON、TOML 或其他格式可以通过 `CanParse(path)` 注册到同一入口，而不让编译器和服务器依赖具体序列化库。
+
+格式适配器的边界：
+
+- 不直接编译运行时配置，也不绕过 `ConfigValidator`；
+- 返回与 nginx 解析器相同的 `ConfigBlock`、`Directive` 和 `SourceLocation` 模型；
+- 由加载器统一处理 include、全局 `-g` 指令、源文件清单和错误生命周期；
+- 新格式应在配置项目中提供适配器测试，并验证 `-t`、`-T` 和热重载仍使用同一条管线。
+
 ### 3.1 词法与语法
 - **Lexer**：处理 `#` 注释、单双引号字符串（支持 `\"`、`\\`、`\n`、`\t` 转义）、`${var}`、`{ } ;` 分隔符，每个 token 都记录文件名和行号。
 - **Parser**：生成 `ConfigBlock`（指令列表）和 `Directive(Name, Args, Block?, Location)`，块指令与简单指令共用同一个节点类型。

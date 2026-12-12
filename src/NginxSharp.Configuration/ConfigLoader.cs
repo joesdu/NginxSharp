@@ -24,16 +24,21 @@ public sealed class ConfigDocument(string mainFile, string prefix, string confPr
     public IReadOnlyList<ConfigDiagnostic> Diagnostics { get; } = diagnostics;
 }
 
-/// <summary>Reads a configuration file, expands includes and validates it against the directive registry.</summary>
+/// <summary>Reads a configuration file through a format adapter, expands includes and validates it against the directive registry.</summary>
 public sealed class ConfigLoader
 {
     private const int MaxIncludeDepth = 32;
 
-    public static ConfigDocument Load(string mainFile, string prefix, string? globalDirectives = null)
+    public static ConfigDocument Load(
+        string mainFile,
+        string prefix,
+        string? globalDirectives = null,
+        IEnumerable<IConfigFormat>? formats = null)
     {
         var fullMain = Path.GetFullPath(mainFile, prefix);
         var confPrefix = Path.GetDirectoryName(fullMain) ?? prefix;
-        var state = new LoadState(confPrefix);
+        var formatList = formats?.ToArray() ?? [NginxConfigFormat.Instance];
+        var state = new LoadState(confPrefix, formatList);
 
         var root = state.ParseFile(fullMain, null, 0);
         if (!string.IsNullOrWhiteSpace(globalDirectives))
@@ -59,7 +64,7 @@ public sealed class ConfigLoader
     public static ConfigBlock ParseText(string text, string fileName = "inline.conf") =>
         new Parser(new Lexer(text, fileName), null).ParseDocument();
 
-    private sealed class LoadState(string confPrefix)
+    private sealed class LoadState(string confPrefix, IReadOnlyList<IConfigFormat> formats)
     {
         private readonly HashSet<string> _stack = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
@@ -87,12 +92,33 @@ public sealed class ConfigLoader
             Files.Add(new ConfigSourceFile(path, text));
             try
             {
-                return new Parser(new Lexer(text, path), d => Include(d, depth)).ParseDocument();
+                var format = formats.FirstOrDefault(x => x.CanParse(path)) ?? NginxConfigFormat.Instance;
+                return ExpandIncludes(format.Parse(text, path), depth);
             }
             finally
             {
                 _stack.Remove(path);
             }
+        }
+
+        private ConfigBlock ExpandIncludes(ConfigBlock block, int depth)
+        {
+            List<Directive> directives = [];
+            foreach (var directive in block.Directives)
+            {
+                if (directive.Name == "include" && !directive.IsBlock)
+                {
+                    directives.AddRange(Include(directive, depth));
+                    continue;
+                }
+
+                var child = directive.Block is null ? null : ExpandIncludes(directive.Block, depth);
+                directives.Add(child is null
+                    ? directive
+                    : new Directive(directive.Name, [.. directive.Args], [.. directive.Quoted], child, directive.Location));
+            }
+
+            return new ConfigBlock(directives);
         }
 
         private List<Directive> Include(Directive directive, int depth)
