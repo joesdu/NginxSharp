@@ -32,6 +32,7 @@ NginxSharp.slnx
 │  │   ├─ Modules/                # rewrite / access / auth_basic / static / proxy / headers / gzip / log
 │  │   ├─ Upstreams/              # 负载均衡、被动健康检查
 │  │   ├─ Logging/                # error_log、access_log
+│  │   ├─ Mail/                   # POP3 / IMAP / SMTP 代理与 auth_http
 │  │   └─ Hosting/                # Kestrel 监听、TLS SNI、热重载、控制通道
 │  └─ NginxSharp.Cli/             # 可执行文件 nginxsharp（兼容 nginx 的命令行参数）
 ├─ tests/NginxSharp.Tests/        # MSTest：解析、匹配、变量、端到端 HTTP
@@ -139,7 +140,11 @@ Kestrel ──► Dispatcher
 nginxsharp [-?hvVtTq] [-s signal] [-p prefix] [-e filename] [-c filename] [-g directives]
 ```
 
-## 9. 测试策略
+## 9. 兼容性边界
+
+实际支持级别、NoOp 指令、未实现模块和变量限制维护在 [`docs/COMPATIBILITY.md`](COMPATIBILITY.md)。架构文档只描述已存在的执行管线，不把兼容性接受误认为运行时实现。
+
+## 10. 测试策略
 
 - **单元测试**：Lexer、Parser、include、Schema 校验、继承规则、location 和 server_name 匹配（用 nginx 文档中的示例做对照）、变量求值、负载均衡算法。
 - **集成测试**：在随机端口启动真实 Kestrel，验证静态文件、`try_files`、`rewrite`、`return`、`error_page`、反向代理（启一个本地上游）、gzip、`add_header` 继承。

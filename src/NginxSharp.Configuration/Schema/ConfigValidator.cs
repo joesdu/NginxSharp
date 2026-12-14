@@ -7,6 +7,16 @@ public static class ConfigValidator
 {
     public static void Validate(ConfigBlock root, List<ConfigDiagnostic> diagnostics) => ValidateBlock(root, DirectiveContext.Main, diagnostics);
 
+    private static bool CannotBeSafelyIgnored(string name) =>
+        name.StartsWith("proxy_cache", StringComparison.Ordinal) ||
+        name.StartsWith("limit_conn", StringComparison.Ordinal) ||
+        name is "proxy_no_cache" or
+            "ssl_client_certificate" or "ssl_trusted_certificate" or "ssl_verify_client" or "ssl_verify_depth" or
+            "auth_request" or "auth_request_set" or "secure_link" or "secure_link_md5" or
+            "stream" or "fastcgi_pass" or "uwsgi_pass" or "scgi_pass" or "grpc_pass" or
+            "sub_filter" or "sub_filter_once" or "sub_filter_types" or "ssi" or
+            "stub_status" or "mirror" or "http3" or "quic_retry";
+
     private static void ValidateBlock(ConfigBlock block, DirectiveContext context, List<ConfigDiagnostic> diagnostics)
     {
         HashSet<string> seen = [];
@@ -49,9 +59,7 @@ public static class ConfigValidator
 
             if (spec.Support == DirectiveSupport.Unsupported)
             {
-                if (d.Name.StartsWith("proxy_cache", StringComparison.Ordinal) ||
-                    d.Name.StartsWith("limit_conn", StringComparison.Ordinal) ||
-                    d.Name is "proxy_no_cache" or "ssl_verify_client" or "auth_request" or "auth_request_set" or "secure_link" or "secure_link_md5")
+                if (CannotBeSafelyIgnored(d.Name))
                 {
                     throw new ConfigException($"\"{d.Name}\" directive is not supported and cannot be safely ignored", d);
                 }

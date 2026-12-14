@@ -14,9 +14,9 @@ nginxsharp -p C:\sites\example -c conf\nginxsharp.conf
 
 ### JSON 和 JSONC 配置
 
-需要注释时使用 `-c conf\nginx.jsonc`。`.jsonc` 允许 `//` 单行注释和 `/* ... */` 块注释，`.json` 保持严格格式。两种格式均不允许尾逗号。
+需要注释时使用 `-c conf\nginxsharp.jsonc`。`.jsonc` 允许 `//` 单行注释和 `/* ... */` 块注释，`.json` 保持严格格式。两种格式均不允许尾逗号。
 
-在仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json -t`，去掉 `-t` 启动示例。访问 `http://127.0.0.1:8080/health` 返回 `ok`，首页使用 `html/index.html`。重载时沿用 `-p . -c conf\nginx.json -s reload`。
+在仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginxsharp.json -t`，去掉 `-t` 启动示例。访问 `http://127.0.0.1:8080/health` 返回 `ok`，首页使用 `html/index.html`。重载时沿用 `-p . -c conf\nginxsharp.json -s reload`。
 
 - 主文件与每个 `include` 按扩展名独立选择格式，`.json` 和 `.jsonc` 不区分大小写。其他文件默认使用 nginx 语法。`-g` 仍使用 nginx 指令，`-T` 按加载顺序显示各文件原文（含注释）。
 - 键是指令名，字符串为一个完整参数，不按空格拆分。数字保留文本形式，布尔值映射到 `on` / `off`，多个参数使用数组，无参指令用 `[]`。
@@ -113,6 +113,38 @@ server {
 - 日志轮转：轮转文件后执行 `-s reopen`，避免继续写入旧文件句柄。
 
 默认端口测试建议使用 `8080` 等高位端口；本机配置了系统代理时，测试 HTTP 客户端必须关闭代理（`UseProxy = false`）。
+
+### 访问限流、状态和 mTLS
+
+连接数和响应速率限制使用进程内状态，重载后会清空：
+
+```nginx
+http {
+    limit_conn_zone $binary_remote_addr zone=per_ip:10m;
+    server {
+        listen 8080;
+        limit_conn per_ip 20;
+        limit_conn_status 429;
+        limit_rate 512k;
+        location = /nginx_status { stub_status; }
+    }
+}
+```
+
+mTLS 需要在 TLS server 中配置受信任 CA：
+
+```nginx
+server {
+    listen 8443 ssl;
+    ssl_certificate server.crt;
+    ssl_certificate_key server.key;
+    ssl_client_certificate clients-ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+}
+```
+
+先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。`stub_status` 是 nginx 风格文本输出，不是 Prometheus 指标；证书吊销检查和跨重载限流状态尚未实现。
 
 ## 7. 边缘代理隔离验收（自 v0.1.1 起）
 

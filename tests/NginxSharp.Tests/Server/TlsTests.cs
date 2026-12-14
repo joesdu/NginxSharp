@@ -2,6 +2,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Configuration;
+using NginxSharp.Server.Model;
 
 namespace NginxSharp.Tests.Server;
 
@@ -84,6 +85,51 @@ public sealed class TlsTests(TestContext testContext)
         (string Body, string Subject) b = await FetchAsync("b.test");
         Assert.AreEqual("b on", b.Body);
         Assert.AreEqual("CN=b.test", b.Subject);
+    }
+
+    private static void WriteClientCertificate(TempDir dir)
+    {
+        using var caKey = RSA.Create(2048);
+        var caRequest = new CertificateRequest("CN=client-ca", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 1, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        using X509Certificate2 ca = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
+        using var clientKey = RSA.Create(2048);
+        var clientRequest = new CertificateRequest("CN=client", clientKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        clientRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        clientRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        clientRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], true));
+        using X509Certificate2 client = clientRequest.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(29), [1, 2, 3, 4]);
+
+        _ = dir.Write("conf/client-ca.crt", ca.ExportCertificatePem());
+        _ = dir.Write("conf/client.crt", client.ExportCertificatePem());
+        _ = dir.Write("conf/client.key", clientKey.ExportPkcs8PrivateKeyPem());
+        File.WriteAllBytes(Path.Combine(dir.Path, "conf", "client.pfx"), client.Export(X509ContentType.Pfx, "test"));
+    }
+
+    [TestMethod]
+    public async Task LoadsAndValidatesClientCertificateAuthorities()
+    {
+        using var dir = new TempDir();
+        WriteSelfSigned(dir, "local", "localhost");
+        WriteClientCertificate(dir);
+        await using var config = TestConfig.Compile("""
+            events {} http { server {
+                listen 8443 ssl;
+                ssl_certificate local.crt; ssl_certificate_key local.key;
+                ssl_client_certificate client-ca.crt;
+                ssl_verify_client on;
+                ssl_verify_depth 1;
+                location / { return 200 authenticated; }
+            } }
+            """, dir);
+
+        var tls = config.Http!.Servers[0].Tls!;
+        using X509Certificate2 client = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(dir.Path, "conf", "client.pfx"), "test", X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet, Pkcs12LoaderLimits.Defaults);
+        Assert.AreEqual(ClientCertificatePolicy.Required, tls.ClientCertificate);
+        Assert.AreEqual(1, tls.ClientVerifyDepth);
+        Assert.IsTrue(tls.ValidateClientCertificate(client));
     }
 
     [TestMethod]

@@ -119,12 +119,14 @@ public sealed class ParserTests
     }
 
     [TestMethod]
-    [DataRow("limit_conn concurrent 2;")]
-    [DataRow("auth_request /auth;")]
-    [DataRow("proxy_cache_background_update on;")]
+    [DataRow("http { auth_request /auth; }")]
+    [DataRow("http { proxy_cache_background_update on; }")]
+    [DataRow("http { server { location / { fastcgi_pass 127.0.0.1:9000; } } }")]
+    [DataRow("http { server { location / { grpc_pass grpc://127.0.0.1:9000; } } }")]
+    [DataRow("stream { }")]
     public void RejectsUnsupportedPoliciesInsteadOfIgnoringThem(string policy)
     {
-        ConfigBlock root = ConfigLoader.ParseText("http { " + policy + " }");
+        ConfigBlock root = ConfigLoader.ParseText(policy);
         ConfigException error = Assert.ThrowsExactly<ConfigException>(() => ConfigValidator.Validate(root, []));
         Assert.Contains("cannot be safely ignored", error.Detail, StringComparison.Ordinal);
     }
@@ -132,7 +134,7 @@ public sealed class ParserTests
     [TestMethod]
     public void UnsupportedDirectivesProduceWarnings()
     {
-        ConfigBlock root = ConfigLoader.ParseText("http { limit_rate 1m; }");
+        ConfigBlock root = ConfigLoader.ParseText("http { gzip_static on; }");
         List<ConfigDiagnostic> diagnostics = [];
         ConfigValidator.Validate(root, diagnostics);
         ConfigDiagnostic warning = Assert.ContainsSingle(diagnostics);

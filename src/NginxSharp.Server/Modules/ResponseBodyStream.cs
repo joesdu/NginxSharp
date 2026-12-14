@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
@@ -14,6 +15,7 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
 {
     private bool _decided;
     private GZipStream? _gzip;
+    private ResponseRateLimiter? _rateLimiter;
 
     public long BytesWritten { get; private set; }
 
@@ -68,6 +70,7 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
             return;
         }
 
+        await ThrottleAsync(buffer.Length, cancellationToken);
         await inner.WriteAsync(buffer, cancellationToken);
         BytesWritten += buffer.Length;
     }
@@ -80,6 +83,16 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
             await _gzip.DisposeAsync();
             _gzip = null;
         }
+    }
+
+    private ValueTask ThrottleAsync(int bytes, CancellationToken cancellationToken)
+    {
+        if (_rateLimiter is null && ctx.Location.LimitRate > 0)
+        {
+            _rateLimiter = new ResponseRateLimiter(ctx.Location.LimitRate, ctx.Location.LimitRateAfter);
+        }
+
+        return _rateLimiter?.WaitAsync(bytes, cancellationToken) ?? ValueTask.CompletedTask;
     }
 
     private void Decide()
@@ -138,8 +151,37 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            await owner.ThrottleAsync(buffer.Length, cancellationToken);
             await inner.WriteAsync(buffer, cancellationToken);
             owner.BytesWritten += buffer.Length;
+        }
+    }
+
+    private sealed class ResponseRateLimiter(long rate, long after)
+    {
+        private readonly long _started = Stopwatch.GetTimestamp();
+        private long _sent;
+
+        public async ValueTask WaitAsync(int bytes, CancellationToken cancellationToken)
+        {
+            if (bytes <= 0)
+            {
+                return;
+            }
+
+            _sent += bytes;
+            long billable = Math.Max(0, _sent - after);
+            if (billable == 0)
+            {
+                return;
+            }
+
+            long target = _started + (long)(billable * (double)Stopwatch.Frequency / rate);
+            while (target > Stopwatch.GetTimestamp())
+            {
+                double seconds = (target - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency;
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(seconds, 1)), cancellationToken);
+            }
         }
     }
 }

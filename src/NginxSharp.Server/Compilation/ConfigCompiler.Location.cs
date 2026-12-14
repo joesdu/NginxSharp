@@ -151,10 +151,14 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             ErrorPages = ParseErrorPages(scope),
             RecursiveErrorPages = scope.Flag("recursive_error_pages", false),
             Internal = own.First("internal") is not null || (ifParent?.Internal ?? false),
+            StubStatus = ParseStubStatus(scope),
             Types = ResolveTypes(scope),
             DefaultType = scope.String("default_type") ?? "text/plain",
             ClientMaxBodySize = scope.Get("client_max_body_size") is { } cmbs ? NginxValues.ParseSize(cmbs) : 1024 * 1024,
             RateLimit = CompileRateLimit(scope),
+            ConnectionLimit = CompileConnectionLimit(scope),
+            LimitRate = ParseLimitRate(scope, "limit_rate"),
+            LimitRateAfter = ParseLimitRate(scope, "limit_rate_after"),
             RealIp = Modules.RealIp.RealIpSettings.Compile(scope),
             AccessRules = ParseAccessRules(scope.GetAll("allow", "deny")),
             AuthBasic = ParseAuthBasic(scope),
@@ -360,6 +364,16 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
         AccessRule[] rules = ParseAccessRules([.. own.Directives.Where(x => x.Name is "allow" or "deny")]);
         AuthBasicSettings? auth = own.Last("auth_basic") is not null ? ParseAuthBasic(scope) ?? new AuthBasicSettings(null, null) : null;
         return new LimitExceptRule(methods, rules, auth);
+    }
+
+    private static bool ParseStubStatus(Scope scope)
+    {
+        if (scope.Get("stub_status") is not { } directive)
+        {
+            return false;
+        }
+
+        return directive.Args.Count == 0 ? true : directive.Args[0] == "on" ? true : throw ConfigException.InvalidValue(directive, directive.Args[0]);
     }
 
     private static ExpiresRule ParseExpires(Directive d)

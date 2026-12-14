@@ -29,7 +29,42 @@ public sealed record ListenOptions(IPAddress? Address, int Port, string? UnixPat
     }
 }
 
-public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols);
+public enum ClientCertificatePolicy
+{
+    Off,
+    Optional,
+    OptionalNoCa,
+    Required,
+}
+
+public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols)
+{
+    public ClientCertificatePolicy ClientCertificate { get; init; }
+
+    public X509Certificate2[] ClientAuthorities { get; init; } = [];
+
+    public int ClientVerifyDepth { get; init; } = 1;
+
+    public bool ValidateClientCertificate(X509Certificate2 certificate)
+    {
+        if (ClientCertificate == ClientCertificatePolicy.OptionalNoCa)
+        {
+            return true;
+        }
+
+        if (ClientAuthorities.Length == 0)
+        {
+            return false;
+        }
+
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(ClientAuthorities);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+        return chain.Build(certificate) && chain.ChainElements.Count - 1 <= ClientVerifyDepth;
+    }
+}
 
 public sealed class ServerConfig
 {

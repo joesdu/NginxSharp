@@ -82,6 +82,10 @@ public sealed class RequestContext
 
     internal string? LimitReqStatus { get; set; }
 
+    internal string? LimitConnStatus { get; set; }
+
+    internal ConnectionLease? ConnectionLease { get; set; }
+
     /// <summary>Status forced by <c>error_page</c> for the response produced after the internal redirect.</summary>
     public int? OverrideStatus { get; set; }
 

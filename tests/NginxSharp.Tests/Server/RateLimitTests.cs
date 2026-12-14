@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Net;
+using Microsoft.AspNetCore.Http;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Modules;
+using NginxSharp.Server.Pipeline;
 using NginxSharp.Server.Variables;
 
 namespace NginxSharp.Tests.Server;
@@ -57,6 +60,66 @@ public sealed class RateLimitTests(TestContext testContext)
     {
         using var dir = new TempDir();
         _ = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($$"""events {} http { limit_req_zone $uri zone=z:32k rate=1r/s; {{directive}} server {} }""", dir));
+    }
+
+    [TestMethod]
+    public void ConnectionZoneLimitsActiveRequestsAndReleasesCapacity()
+    {
+        var zone = new ConnectionZone("clients", ComplexValue.Literal("$binary_remote_addr"), 32768);
+        lock (zone.Gate)
+        {
+            Assert.IsTrue(zone.CanAcquire("client", 1));
+            zone.Acquire("client");
+            Assert.IsFalse(zone.CanAcquire("client", 1));
+            zone.Release("client");
+            Assert.IsTrue(zone.CanAcquire("client", 1));
+        }
+    }
+
+    [TestMethod]
+    public async Task LimitRateThrottlesResponseBody()
+    {
+        int port = TestConfig.FreePort();
+        string body = new('x', 4096);
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http { server {
+                listen 127.0.0.1:{{port}};
+                limit_rate 2048;
+                location / { return 200 "{{body}}"; }
+            } }
+            """);
+        using HttpClient client = RunningServer.Client(port);
+        Stopwatch timer = Stopwatch.StartNew();
+        using HttpResponseMessage response = await client.GetAsync("/", testContext.CancellationToken);
+        timer.Stop();
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.AreEqual(body, await response.Content.ReadAsStringAsync(testContext.CancellationToken));
+        Assert.IsTrue(timer.Elapsed >= TimeSpan.FromSeconds(1), $"response completed in {timer.Elapsed}");
+    }
+
+    [TestMethod]
+    public async Task CompilesConnectionLimitPolicy()
+    {
+        using var dir = new TempDir();
+        await using var config = TestConfig.Compile("""
+            events {} http {
+                limit_conn_zone $binary_remote_addr zone=clients:32k;
+                limit_conn_status 429;
+                server {
+                    listen 127.0.0.1:8080;
+                    limit_conn clients 1;
+                    location / { return 200 ok; }
+                }
+            }
+            """, dir);
+        ConnectionLimitSettings? limits = config.Http!.Servers[0].DefaultLocation.ConnectionLimit;
+        Assert.IsNotNull(limits);
+        Assert.AreEqual(429, limits!.Status);
+        var first = new RequestContext(new DefaultHttpContext(), config);
+        var second = new RequestContext(new DefaultHttpContext(), config);
+        Assert.IsTrue(limits.TryAcquire(first));
+        Assert.IsFalse(limits.TryAcquire(second));
+        first.ConnectionLease!.Dispose();
     }
 
     [TestMethod]

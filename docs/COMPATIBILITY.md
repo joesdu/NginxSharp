@@ -1,0 +1,51 @@
+# NginxSharp 兼容性矩阵
+
+本文档描述当前 `v0.1.4` 的实际支持边界。`-t` 通过只表示配置可被解析和编译，不表示所有 nginx 行为均已实现。
+
+## 支持级别
+
+| 级别 | 含义 |
+| --- | --- |
+| 已实现 | 有运行时实现，并有单元或集成测试覆盖。 |
+| 部分实现 | 只覆盖明确限制的子集；限制必须先阅读操作说明。 |
+| NoOp | 为兼容现有配置而接受，但在 NginxSharp 中不改变行为。 |
+| 不支持 | 会产生警告或拒绝配置；不能依赖其 nginx 语义。 |
+
+## 功能矩阵
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 配置解析、include、`-g`、`-T`、Schema 校验 | 已实现 | nginx 语法与 JSON/JSONC 适配器共用编译管线。 |
+| server/location 路由 | 已实现 | 精确、前缀、正则、named、嵌套和 `default_server`。 |
+| 静态文件 | 已实现 | `root`、`alias`、`index`、`try_files`、autoindex、Range、ETag。 |
+| rewrite/access/auth_basic | 已实现 | 覆盖常用 rewrite 条件、allow/deny、htpasswd 和 satisfy。 |
+| 反向代理/upstream | 已实现 | URI 替换、头部、超时、WebSocket、重试和负载均衡。 |
+| HTTP/2、TLS、SNI | 已实现 | h2c prior knowledge、TLS HTTP/2 和 SNI。 |
+| HTTP/3/QUIC | 部分实现 | 通过 `listen ... quic`；需要 TLS 1.3、QUIC 库和平台支持。`http3`/`quic_retry` 指令本身不支持。 |
+| 邮件代理 | 部分实现 | POP3、IMAP、SMTP 代理和 auth_http；不提供邮箱存储或 STARTTLS/STLS。 |
+| `proxy_buffering` / `proxy_request_buffering` | 部分实现 | 开关有效；完整 nginx 缓冲区和临时文件参数尚未实现。 |
+| `proxy_cache` | 部分实现 | 进程内内存缓存，仅公开 GET、200、定长响应；重载清空，不提供磁盘持久化。 |
+| `limit_req` | 已实现 | 进程内区域、burst、delay、dry-run；状态不跨重载。 |
+| `real_ip`、PROXY protocol、`geo` | 已实现 | 支持 IPv4/IPv6 CIDR、递归 real IP 和 PROXY v1/v2。 |
+| `limit_conn` / `limit_rate` | 已实现 | 进程内连接计数和响应限速；状态不跨重载。 |
+| mTLS | 部分实现 | 支持 `ssl_client_certificate`、`ssl_verify_client` 和验证深度；证书吊销检查尚未实现。 |
+| `stub_status` / 指标端点 | 部分实现 | 提供进程内 nginx 风格文本状态；不是 Prometheus 端点，连接统计按请求近似。 |
+| FastCGI、uWSGI、SCGI、gRPC | 不支持 | 仅识别部分指令，不建立对应协议连接。 |
+| `stream {}` TCP/UDP 代理 | 不支持 | 四层代理模块尚未实现。 |
+| `sub_filter`、SSI | 不支持 | 响应体转换和 SSI 尚未实现。 |
+| Windows Service / systemd | 不支持 | 当前由外部服务管理器或进程监控器启动。 |
+| 增量热重载 | 不支持 | 当前配置成功后整体替换运行时模型。 |
+
+## 明确的 NoOp 配置
+
+以下类别只为兼容常见 nginx 配置而接受：worker/daemon 参数、sendfile 和 socket 调优、部分 HTTP/2 缓冲设置、文件打开缓存、哈希表大小、TLS session/cipher 调优、代理缓冲区大小和临时路径等。它们不会改变 NginxSharp 的运行时行为。
+
+## 变量边界
+
+常用请求、代理、TLS、日志变量已实现。以下变量目前是占位或简化值，不应作为生产策略依据：
+
+- `$connection_requests` 固定为 `1`；
+- `$request_body` 和 `$tcpinfo_rtt` 没有实际值；
+- `$ssl_session_reused` 只反映是否为 HTTPS，不等同于 nginx 的会话复用结果。
+
+新增指令或变量时，必须同时更新本矩阵、注册表、编译器、操作说明和测试。

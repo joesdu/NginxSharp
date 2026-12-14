@@ -23,6 +23,8 @@ public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, boo
 
     public bool ProxyProtocol { get; init; }
 
+    public bool RequestClientCertificate { get; init; }
+
     public override string ToString() => UnixPath is not null ? $"unix:{UnixPath}" : $"{Model.ListenOptions.FormatAddress(Address ?? IPAddress.Any)}:{Port}";
 }
 
@@ -175,6 +177,7 @@ public sealed class NginxHost : IAsyncDisposable
             result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2 || unix.Servers.Any(s => s.Http2), unix.Listen.Http3, Protocols(unix))
             {
                 ProxyProtocol = unix.Listen.ProxyProtocol,
+                RequestClientCertificate = NeedsClientCertificate(unix),
             });
         }
 
@@ -192,6 +195,7 @@ public sealed class NginxHost : IAsyncDisposable
                 result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key.Port, null, ssl, h2, h3, protocols)
                 {
                     ProxyProtocol = list.Any(g => g.Listen.ProxyProtocol),
+                    RequestClientCertificate = list.Any(NeedsClientCertificate),
                 });
                 continue;
             }
@@ -201,6 +205,7 @@ public sealed class NginxHost : IAsyncDisposable
                 result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), g.Listen.Http3, Protocols(g))
                 {
                     ProxyProtocol = g.Listen.ProxyProtocol,
+                    RequestClientCertificate = NeedsClientCertificate(g),
                 });
             }
         }
@@ -209,6 +214,8 @@ public sealed class NginxHost : IAsyncDisposable
     }
 
     private static SslProtocols Protocols(Routing.ListenGroup g) => g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
+
+    private static bool NeedsClientCertificate(Routing.ListenGroup g) => g.Servers.Any(s => s.Tls?.ClientCertificate != ClientCertificatePolicy.Off);
 
     private async Task StartAppAsync(RuntimeConfig config, CancellationToken cancellationToken)
     {
@@ -308,6 +315,8 @@ public sealed class NginxHost : IAsyncDisposable
                         _ = listen.UseHttps(new HttpsConnectionAdapterOptions
                         {
                             SslProtocols = binding.Protocols,
+                            ClientCertificateMode = binding.RequestClientCertificate ? ClientCertificateMode.RequireCertificate : ClientCertificateMode.NoCertificate,
+                            ClientCertificateValidation = binding.RequestClientCertificate ? AcceptClientCertificate : null,
                             ServerCertificateSelector = (connection, sni) => SelectCertificate(connection?.LocalEndPoint, binding, sni),
                         });
                     }
@@ -360,6 +369,8 @@ public sealed class NginxHost : IAsyncDisposable
             ?? group.DefaultServer.Tls?.Certificates.FirstOrDefault()
             ?? group.Servers.Select(s => s.Tls?.Certificates.FirstOrDefault()).FirstOrDefault(c => c is not null);
     }
+
+    private static bool AcceptClientCertificate(X509Certificate2 certificate, X509Chain? chain, System.Net.Security.SslPolicyErrors errors) => certificate.RawData.Length > 0;
 
     private async Task StopAppAsync(TimeSpan timeout)
     {

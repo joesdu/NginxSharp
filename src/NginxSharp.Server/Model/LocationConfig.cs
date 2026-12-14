@@ -107,6 +107,8 @@ public sealed class LocationConfig
 
     public bool Internal { get; init; }
 
+    public bool StubStatus { get; init; }
+
     public MimeTypes Types { get; init; } = MimeTypes.Default;
 
     public string DefaultType { get; init; } = "text/plain";
@@ -114,6 +116,12 @@ public sealed class LocationConfig
     public long ClientMaxBodySize { get; init; } = 1024 * 1024;
 
     internal Modules.RateLimitSettings? RateLimit { get; init; }
+
+    internal Modules.ConnectionLimitSettings? ConnectionLimit { get; init; }
+
+    public long LimitRate { get; init; }
+
+    public long LimitRateAfter { get; init; }
 
     internal Modules.RealIp.RealIpSettings? RealIp { get; init; }
 

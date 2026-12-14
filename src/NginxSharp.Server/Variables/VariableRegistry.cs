@@ -161,6 +161,7 @@ public sealed class VariableRegistry
             ["host"] = ctx => ctx.RequestHost ?? ctx.Server?.PrimaryName ?? "",
             ["hostname"] = _ => Environment.MachineName.ToLowerInvariant(),
             ["limit_req_status"] = ctx => ctx.LimitReqStatus,
+            ["limit_conn_status"] = ctx => ctx.LimitConnStatus,
             ["remote_addr"] = ctx => ctx.RemoteAddress.ToString(),
             ["realip_remote_addr"] = ctx => ctx.OriginalRemoteAddress.ToString(),
             ["realip_remote_port"] = ctx => Port(ctx.OriginalRemotePort),

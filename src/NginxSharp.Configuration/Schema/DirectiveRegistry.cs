@@ -236,8 +236,8 @@ public static class DirectiveRegistry
         NoOp("http2_max_concurrent_streams", H | S, 1, 1);
         NoOp("http2_recv_buffer_size", H, 1, 1);
         NoOp("http2_chunk_size", HSL, 1, 1);
-        Unsupported("limit_rate", HSL | LIF, 1, 1);
-        Unsupported("limit_rate_after", HSL | LIF, 1, 1);
+        Add("limit_rate", HSL | LIF, 1, 1);
+        Add("limit_rate_after", HSL | LIF, 1, 1);
 
         // rewrite module
         Add("rewrite", S | SIF | L | LIF, 2, 3, repeat: true);
@@ -297,9 +297,9 @@ public static class DirectiveRegistry
         UnsupportedFlag("ssl_stapling", H | S);
         UnsupportedFlag("ssl_stapling_verify", H | S);
         Unsupported("ssl_trusted_certificate", H | S, 1, 1);
-        Unsupported("ssl_client_certificate", H | S, 1, 1);
-        Unsupported("ssl_verify_client", H | S, 1, 1);
-        Unsupported("ssl_verify_depth", H | S, 1, 1);
+        Add("ssl_client_certificate", H | S, 1, 1);
+        Add("ssl_verify_client", H | S, 1, 1);
+        Add("ssl_verify_depth", H | S, 1, 1);
         NoOpFlag("ssl", H | S);
 
         // upstream
@@ -369,10 +369,10 @@ public static class DirectiveRegistry
         Add("limit_req_status", HSL, 1, 1);
         Add("limit_req_log_level", HSL, 1, 1);
         Flag("limit_req_dry_run", HSL);
-        Unsupported("limit_conn_zone", H, 2, 2);
-        Unsupported("limit_conn", HSL, 2, 2);
-        Unsupported("limit_conn_status", HSL, 1, 1);
-        Unsupported("limit_conn_log_level", HSL, 1, 1);
+        Add("limit_conn_zone", H, 2, 2, repeat: true);
+        Add("limit_conn", HSL, 2, 2, repeat: true);
+        Add("limit_conn_status", HSL, 1, 1);
+        Add("limit_conn_log_level", HSL, 1, 1);
         Add("real_ip_header", HSL, 1, 1);
         Add("set_real_ip_from", HSL, 1, 1, repeat: true);
         Flag("real_ip_recursive", HSL);
@@ -393,7 +393,7 @@ public static class DirectiveRegistry
         Unsupported("sub_filter_once", HSL, 1, 1);
         Unsupported("sub_filter_types", HSL, 1, More);
         Unsupported("ssi", HSL | LIF, 1, 1);
-        Unsupported("stub_status", S | L, 0, 1);
+        Add("stub_status", S | L, 0, 1);
         Unsupported("mirror", HSL, 1, 1);
         Unsupported("auth_request", HSL, 1, 1);
         Unsupported("auth_request_set", HSL, 2, 2);

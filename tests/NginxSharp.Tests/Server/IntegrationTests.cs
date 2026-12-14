@@ -36,6 +36,23 @@ public sealed class IntegrationTests(TestContext testContext)
         Assert.Contains("<center>A &amp; B</center>", await missing.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);
     }
 
+    [TestMethod]
+    public async Task ServesStubStatusMetrics()
+    {
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http { server {
+                listen 127.0.0.1:{{port}};
+                location /status { stub_status; }
+            } }
+            """);
+        using HttpClient client = RunningServer.Client(port);
+        string body = await client.GetStringAsync("/status", Token);
+        Assert.Contains("Active connections:", body, StringComparison.Ordinal);
+        Assert.Contains("server accepts handled requests", body, StringComparison.Ordinal);
+        Assert.Contains("Reading: 0 Writing:", body, StringComparison.Ordinal);
+    }
+
     private static void SiteFiles(TempDir dir)
     {
         _ = dir.Write("html/index.html", "<h1>home</h1>");

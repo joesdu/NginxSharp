@@ -105,14 +105,11 @@ public sealed class RuntimeConfig : IAsyncDisposable
     {
         await AccessLogs.DisposeAsync();
         Clients.Dispose();
-        foreach (MailSettings server in MailServers)
+        foreach (TlsSettings tls in (Http?.Servers.Select(s => s.Tls).OfType<TlsSettings>() ?? []).Concat(MailServers.Select(s => s.Tls).OfType<TlsSettings>()))
         {
-            if (server.Tls is { } tls)
+            foreach (X509Certificate2 certificate in tls.Certificates.Concat(tls.ClientAuthorities))
             {
-                foreach (X509Certificate2 certificate in tls.Certificates)
-                {
-                    certificate.Dispose();
-                }
+                certificate.Dispose();
             }
         }
         if (!ReferenceEquals(ErrorLog, ErrorLog.Console))
