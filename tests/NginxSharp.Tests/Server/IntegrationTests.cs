@@ -53,6 +53,54 @@ public sealed class IntegrationTests(TestContext testContext)
         Assert.Contains("Reading: 0 Writing:", body, StringComparison.Ordinal);
     }
 
+    [TestMethod]
+    public async Task ActiveHealthCheckMarksFailedPeerUnavailable()
+    {
+        int front = TestConfig.FreePort();
+        int backend = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{backend}");
+        await using WebApplication app = builder.Build();
+        int health = 503;
+        app.Run(ctx =>
+        {
+            ctx.Response.StatusCode = ctx.Request.Path == "/health" ? Volatile.Read(ref health) : 200;
+            return Task.CompletedTask;
+        });
+        await app.StartAsync(Token);
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http {
+                upstream unchecked { server 127.0.0.1:{{backend}}; }
+                upstream backend {
+                    server 127.0.0.1:{{backend}};
+                    health_check interval=50ms timeout=1s uri=/health status=204;
+                }
+                server {
+                    listen 127.0.0.1:{{front}};
+                    location / { proxy_pass http://backend; }
+                }
+            }
+            """);
+        using HttpClient client = RunningServer.Client(front);
+        async Task ExpectAsync(HttpStatusCode expected)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                using HttpResponseMessage response = await client.GetAsync("/", deadline.Token);
+                if (response.StatusCode == expected)
+                {
+                    return;
+                }
+                await Task.Delay(20, deadline.Token);
+            }
+        }
+        await ExpectAsync(HttpStatusCode.BadGateway);
+        Volatile.Write(ref health, 204);
+        await ExpectAsync(HttpStatusCode.OK);
+    }
+
     private static void SiteFiles(TempDir dir)
     {
         _ = dir.Write("html/index.html", "<h1>home</h1>");
@@ -240,6 +288,39 @@ public sealed class IntegrationTests(TestContext testContext)
         HttpResponseMessage tooLarge = await client.PostAsync("/upload", new StringContent(new string('x', 100)), Token);
         Assert.AreEqual(HttpStatusCode.RequestEntityTooLarge, tooLarge.StatusCode);
         Assert.AreEqual("uploaded", await (await client.PostAsync("/upload", new StringContent("tiny"), Token)).Content.ReadAsStringAsync(Token));
+    }
+
+    [TestMethod]
+    public async Task SubFilterAndSafeSsiEchoTransformHtmlOverHttp()
+    {
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {}
+            http {
+                include mime.types;
+                access_log off;
+                server {
+                    listen 127.0.0.1:{{port}};
+                    root html;
+                    sub_filter "Hello" "Hi $arg_name";
+                    ssi on;
+                    location /all/ { sub_filter_once off; }
+                }
+            }
+            """, d =>
+        {
+            _ = d.Write("conf/mime.types", "types { text/html html; }");
+            _ = d.Write("html/once.html", "Hello Hello <!--# echo var=\"http_x_echo\" encoding=\"entity\" default=\"missing\" --><!--# include virtual=\"/secret\" --><!--# execute cmd=\"whoami\" -->");
+            _ = d.Write("html/all.html", "Hello Hello <!--# echo var=\"http_x_echo\" encoding=\"entity\" default=\"missing\" --><!--# echo var=\"not_a_safe_variable\" default=\"fallback\" encoding=\"none\" -->");
+        });
+        using HttpClient client = RunningServer.Client(port);
+        client.DefaultRequestHeaders.Add("X-Echo", "<x>");
+
+        HttpResponseMessage once = await client.GetAsync("/once.html?name=there", Token);
+        Assert.AreEqual(HttpStatusCode.OK, once.StatusCode);
+        Assert.AreEqual("Hi there Hello &lt;x&gt;", await once.Content.ReadAsStringAsync(Token));
+
+        Assert.AreEqual("Hi there Hello &lt;x&gt;fallback", await client.GetStringAsync("/all.html?name=there", Token));
     }
 
     [TestMethod]

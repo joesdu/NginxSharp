@@ -17,6 +17,8 @@ public enum DirectiveContext
     LimitExcept = 1 << 8,
     Mail = 1 << 9,
     MailServer = 1 << 10,
+    Stream = 1 << 11,
+    StreamServer = 1 << 12,
     Any = int.MaxValue,
 }
 
@@ -59,6 +61,8 @@ public static class DirectiveRegistry
     private const DirectiveContext LIF = DirectiveContext.LocationIf;
     private const DirectiveContext U = DirectiveContext.Upstream;
     private const DirectiveContext LMT = DirectiveContext.LimitExcept;
+    private const DirectiveContext ST = DirectiveContext.Stream;
+    private const DirectiveContext STS = DirectiveContext.StreamServer;
     private const DirectiveContext HSL = H | S | L;
 
     private static readonly Dictionary<string, List<DirectiveSpec>> Specs = Build();
@@ -124,7 +128,10 @@ public static class DirectiveRegistry
         Unsupported("load_module", M, 1, 1);
         Block("events", M, 0, 0);
         Block("http", M, 0, 0);
-        Block("stream", M, 0, 0, raw: true, support: DirectiveSupport.Unsupported);
+        Block("stream", M, 0, 0);
+        Block("server", ST, 0, 0);
+        Add("listen", STS, 1, 2, repeat: true);
+        Add("proxy_pass", STS, 1, 1);
         const DirectiveContext mailServer = DirectiveContext.MailServer;
         const DirectiveContext mail = DirectiveContext.Mail | mailServer;
         Block("mail", M, 0, 0);
@@ -276,6 +283,12 @@ public static class DirectiveRegistry
         Add("gzip_http_version", HSL, 1, 1);
         NoOp("gzip_buffers", HSL, 2, 2);
 
+        // response body filters
+        Add("sub_filter", HSL, 2, 2, repeat: true);
+        Flag("sub_filter_once", HSL);
+        Add("sub_filter_types", HSL, 1, More);
+        Flag("ssi", HSL | LIF);
+
         // logging
         Add("log_format", H, 2, More, repeat: true);
         Add("access_log", HSL | LIF | LMT, 1, More, repeat: true);
@@ -311,6 +324,7 @@ public static class DirectiveRegistry
         Add("keepalive", U, 1, 1);
         NoOp("keepalive_time", U | HSL, 1, 1);
         NoOp("zone", U, 1, 2);
+        Add("health_check", U, 0, More);
 
         // proxy
         Add("proxy_pass", L | LIF | LMT, 1, 1);
@@ -336,12 +350,12 @@ public static class DirectiveRegistry
         Flag("proxy_buffering", HSL);
         Flag("proxy_request_buffering", HSL);
         Flag("proxy_ignore_client_abort", HSL);
-        NoOp("proxy_buffer_size", HSL, 1, 1);
-        NoOp("proxy_buffers", HSL, 2, 2);
+        Add("proxy_buffer_size", HSL, 1, 1);
+        Add("proxy_buffers", HSL, 2, 2);
         NoOp("proxy_busy_buffers_size", HSL, 1, 1);
-        NoOp("proxy_max_temp_file_size", HSL, 1, 1);
+        Add("proxy_max_temp_file_size", HSL, 1, 1);
         NoOp("proxy_temp_file_write_size", HSL, 1, 1);
-        NoOp("proxy_temp_path", HSL, 1, 4);
+        Add("proxy_temp_path", HSL, 1, 1);
         Unsupported("proxy_ignore_headers", HSL, 1, More);
         Unsupported("proxy_cookie_domain", HSL, 1, 2);
         Unsupported("proxy_cookie_path", HSL, 1, 2);
@@ -378,21 +392,13 @@ public static class DirectiveRegistry
         Flag("real_ip_recursive", HSL);
         Unsupported("fastcgi_pass", L | LIF, 1, 1);
         Unsupported("fastcgi_param", HSL, 2, 3);
-        Unsupported("fastcgi_index", HSL, 1, 1);
-        Unsupported("fastcgi_split_path_info", L, 1, 1);
         Unsupported("fastcgi_read_timeout", HSL, 1, 1);
-        Unsupported("fastcgi_buffers", HSL, 2, 2);
-        Unsupported("fastcgi_buffer_size", HSL, 1, 1);
-        Unsupported("fastcgi_intercept_errors", HSL, 1, 1);
         Unsupported("uwsgi_pass", L | LIF, 1, 1);
         Unsupported("uwsgi_param", HSL, 2, 3);
+        Unsupported("uwsgi_read_timeout", HSL, 1, 1);
         Unsupported("scgi_pass", L | LIF, 1, 1);
-        Unsupported("grpc_pass", L | LIF, 1, 1);
-        Unsupported("grpc_set_header", HSL, 2, 2);
-        Unsupported("sub_filter", HSL, 2, 2);
-        Unsupported("sub_filter_once", HSL, 1, 1);
-        Unsupported("sub_filter_types", HSL, 1, More);
-        Unsupported("ssi", HSL | LIF, 1, 1);
+        Add("grpc_pass", L | LIF, 1, 1);
+        Add("grpc_set_header", HSL, 2, 2, repeat: true);
         Add("stub_status", S | L, 0, 1);
         Unsupported("mirror", HSL, 1, 1);
         Unsupported("auth_request", HSL, 1, 1);

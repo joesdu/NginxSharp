@@ -3,6 +3,8 @@ using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using NginxSharp.Configuration;
+using NginxSharp.Server.Model;
 
 namespace NginxSharp.Tests.Server;
 
@@ -10,6 +12,102 @@ namespace NginxSharp.Tests.Server;
 public sealed class ProxyBufferingTests(TestContext testContext)
 {
     private CancellationToken Token => testContext.CancellationToken;
+
+    [TestMethod]
+    public async Task CompilesProxyBufferSettings()
+    {
+        using var dir = new TempDir();
+        string tempPath = Path.Combine(dir.Path, "proxy-temp");
+        await using RuntimeConfig config = TestConfig.Compile("""
+            events {} http { proxy_buffers 2 16k; proxy_buffer_size 4k; proxy_max_temp_file_size 2m; proxy_temp_path proxy-temp;
+                server { listen 127.0.0.1:8080;
+                    location / { proxy_pass http://127.0.0.1:8081; }
+                    location /small { proxy_buffer_size 1k; proxy_pass http://127.0.0.1:8081; }
+                    location /large { proxy_buffers 16 1m; proxy_pass http://127.0.0.1:8081; }
+                }
+            }
+            """, dir);
+        ProxySettings Proxy(string path) => config.Http!.Servers[0].Locations.Find(path).Location!.Proxy!;
+        Assert.AreEqual(32 * 1024, Proxy("/").BufferSize);
+        Assert.AreEqual(1024, Proxy("/small").BufferSize);
+        Assert.AreEqual(64 * 1024, Proxy("/large").BufferSize);
+        Assert.AreEqual(1024 * 1024, Proxy("/").MaxTempFileSize);
+        Assert.AreEqual(tempPath, Proxy("/").TempPath);
+        Assert.IsFalse(Directory.Exists(tempPath));
+    }
+
+    [TestMethod]
+    [DataRow("proxy_buffer_size 0;")]
+    [DataRow("proxy_buffers 1 16k;")]
+    [DataRow("proxy_buffers 2 0;")]
+    [DataRow("proxy_buffers 2 9223372036854775807;")]
+    [DataRow("proxy_max_temp_file_size -1;")]
+    [DataRow("proxy_max_temp_file_size 17179869184g;")]
+    [DataRow("proxy_temp_path $uri;")]
+    [DataRow("proxy_temp_path spills 1 2;")]
+    public void RejectsInvalidProxyBufferSettings(string directive)
+    {
+        using var dir = new TempDir();
+        _ = Assert.ThrowsExactly<ConfigException>(() => TestConfig.Compile($$"""
+            events {} http { server { listen 8080; location / {
+                {{directive}} proxy_pass http://127.0.0.1:8081;
+            } } }
+            """, dir));
+    }
+
+    [TestMethod]
+    [DataRow("0", 1024, false)]
+    [DataRow("4k", 4096, true)]
+    public async Task FlushesBoundedPrefixBeforeUpstreamFinishes(string maxFile, int prefix, bool spills)
+    {
+        int front = TestConfig.FreePort();
+        int back = TestConfig.FreePort();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        _ = builder.WebHost.UseUrls($"http://127.0.0.1:{back}");
+        await using WebApplication app = builder.Build();
+        byte[] data = new byte[prefix + 137];
+        Random.Shared.NextBytes(data);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Run(async ctx =>
+        {
+            await ctx.Response.Body.WriteAsync(data.AsMemory(0, prefix), ctx.RequestAborted);
+            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            await resume.Task.WaitAsync(ctx.RequestAborted);
+            await ctx.Response.Body.WriteAsync(data.AsMemory(prefix), ctx.RequestAborted);
+        });
+        await app.StartAsync(Token);
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http { proxy_temp_path spills; server { listen 127.0.0.1:{{front}};
+                proxy_buffer_size 1k;
+                location / { proxy_max_temp_file_size {{maxFile}}; proxy_pass http://127.0.0.1:{{back}}; }
+            } }
+            """);
+        using HttpClient client = RunningServer.Client(front);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        byte[] received = new byte[data.Length];
+        try
+        {
+            using HttpResponseMessage response = await client.GetAsync("/", HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            Stream stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            await stream.ReadExactlyAsync(received.AsMemory(0, prefix), deadline.Token);
+            _ = resume.TrySetResult();
+            await stream.ReadExactlyAsync(received.AsMemory(prefix), deadline.Token);
+            CollectionAssert.AreEqual(data, received);
+        }
+        finally
+        {
+            _ = resume.TrySetResult();
+        }
+
+        string path = Path.Combine(server.Prefix, "spills");
+        Assert.AreEqual(spills, Directory.Exists(path));
+        if (spills)
+        {
+            Assert.IsEmpty(Directory.GetFiles(path));
+        }
+    }
 
     [TestMethod]
     [DataRow("on", false, false)]
@@ -136,7 +234,10 @@ public sealed class ProxyBufferingTests(TestContext testContext)
         await using RunningServer server = await RunningServer.StartAsync($$"""
             events {} http { client_max_body_size 3m; server { listen 127.0.0.1:{{front}};
                 location / { proxy_pass http://127.0.0.1:{{back}}; }
-                location /stall { proxy_read_timeout 300ms; proxy_pass http://127.0.0.1:{{back}}; }
+                location /stall {
+                    proxy_read_timeout 500ms; proxy_buffer_size 2; proxy_temp_path timeout-spill;
+                    proxy_pass http://127.0.0.1:{{back}};
+                }
             } }
             """);
         using HttpClient client = RunningServer.Client(front);
@@ -147,5 +248,6 @@ public sealed class ProxyBufferingTests(TestContext testContext)
         CollectionAssert.AreEqual(bytes, await result.Content.ReadAsByteArrayAsync(Token));
         using HttpResponseMessage stalled = await client.GetAsync("/stall", Token);
         Assert.AreEqual(HttpStatusCode.GatewayTimeout, stalled.StatusCode);
+        Assert.IsEmpty(Directory.GetFiles(Path.Combine(server.Prefix, "timeout-spill")));
     }
 }

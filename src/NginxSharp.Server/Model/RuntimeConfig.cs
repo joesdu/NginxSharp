@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
 using NginxSharp.Server.Mail;
+using NginxSharp.Server.Hosting;
 using NginxSharp.Server.Routing;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Util;
@@ -89,6 +90,8 @@ public sealed class RuntimeConfig : IAsyncDisposable
 
     public HttpConfig? Http { get; init; }
 
+    public StreamConfig? Stream { get; init; }
+
     internal IReadOnlyList<Mail.MailSettings> MailServers { get; init; } = [];
 
     public required AccessLogManager AccessLogs { get; init; }
@@ -101,8 +104,28 @@ public sealed class RuntimeConfig : IAsyncDisposable
 
     public UpstreamClients Clients { get; } = new();
 
+    internal HealthCheckRunner? HealthChecks { get; set; }
+
+    internal Hosting.StreamProxyHost? StreamHost { get; set; }
+
+    internal async ValueTask StopHealthChecksAsync()
+    {
+        if (HealthChecks is { } healthChecks)
+        {
+            HealthChecks = null;
+            await healthChecks.DisposeAsync();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        await StopHealthChecksAsync();
+        if (StreamHost is { } streamHost)
+        {
+            StreamHost = null;
+            await streamHost.StopAsync(ShutdownTimeout);
+        }
+
         await AccessLogs.DisposeAsync();
         Clients.Dispose();
         foreach (TlsSettings tls in (Http?.Servers.Select(s => s.Tls).OfType<TlsSettings>() ?? []).Concat(MailServers.Select(s => s.Tls).OfType<TlsSettings>()))

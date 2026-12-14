@@ -133,6 +133,7 @@ Kestrel ──► Dispatcher
 - **热重载**：新配置先完整编译和校验，失败就保留旧配置并写日志。监听集合没变时，只原子替换 `RuntimeConfig`（证书也跟着生效）；监听集合变了，就新建 Kestrel 实例接管后再优雅关停旧实例。
 - **控制通道**：`-s reload|stop|quit|reopen` 先读 pid 文件，再通过命名管道 `nginxsharp-<pid>` 发命令。Windows 和 Linux 都能用（.NET 命名管道在 Unix 上基于 UDS）。Unix 上还额外响应 `SIGHUP`（reload）和 `SIGTERM`、`SIGQUIT`。
 - **日志**：`error_log` 格式与 nginx 一致（`2026/12/12 10:00:00 [error] 1234#0: *5 ...`），`access_log` 带缓冲写入，`reopen` 时重新打开文件（方便日志轮转）。
+- **服务生命周期**：CLI 在 Windows Service 或 systemd 环境中自动切换到 Generic Host 生命周期，并将 `NginxHost` 作为 `IHostedService` 托管；配置加载、pid 文件、命名管道控制和优雅停止仍走同一条 hosting 管线。直接在终端启动时保持现有控制台和 POSIX signal 行为。
 
 ## 8. 命令行（与 nginx 一致）
 

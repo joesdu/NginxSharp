@@ -35,6 +35,41 @@ public sealed class VariableRegistry
 
     public static bool IsBuiltin(string name) => Builtins.ContainsKey(name);
 
+    /// <summary>Resolves only request metadata and headers for the safe SSI echo subset.</summary>
+    public static bool TryGetSafe(string name, RequestContext ctx, out string? value)
+    {
+        if (IsSafeBuiltin(name) && Builtins.TryGetValue(name, out VariableGetter? builtin))
+        {
+            value = builtin(ctx);
+            return true;
+        }
+
+        foreach ((string prefix, Func<string, VariableGetter> factory) in Prefixes)
+        {
+            if (name.StartsWith(prefix, StringComparison.Ordinal) && name.Length > prefix.Length)
+            {
+                value = factory(name[prefix.Length..])(ctx);
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    private static bool IsSafeBuiltin(string name) => name switch
+    {
+        "uri" or "document_uri" or "request_uri" or "args" or "query_string" or "is_args" or
+        "request_method" or "request" or "server_protocol" or "scheme" or "https" or "host" or
+        "hostname" or "remote_addr" or "realip_remote_addr" or "realip_remote_port" or
+        "proxy_protocol_addr" or "proxy_protocol_port" or "remote_port" or "remote_user" or
+        "server_addr" or "server_port" or "server_name" or "content_type" or "content_length" or
+        "status" or "request_time" or "msec" or "time_local" or "time_iso8601" or "connection" or
+        "connection_requests" or "pipe" or "request_id" or "nginx_version" or "upstream_addr" or
+        "upstream_status" or "upstream_response_time" or "upstream_connect_time" or "upstream_header_time" => true,
+        _ => false,
+    };
+
     public void AddMap(MapDefinition map) => _maps[map.Variable] = map;
 
     public bool IsMap(string name) => _maps.ContainsKey(name);

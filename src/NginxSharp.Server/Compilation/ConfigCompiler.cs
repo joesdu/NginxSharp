@@ -48,7 +48,7 @@ public sealed partial class ConfigCompiler
     private RuntimeConfig Compile()
     {
         ConfigBlock root = _doc.Root;
-        foreach (string name in (string[])["http", "events", "mail"])
+        foreach (string name in (string[])["http", "events", "mail", "stream"])
         {
             if (root.All(name).Skip(1).FirstOrDefault() is { } dup)
             {
@@ -64,9 +64,11 @@ public sealed partial class ConfigCompiler
         _accessLogs = new AccessLogManager(_options.OpenLogs);
         IReadOnlyList<Mail.MailSettings> mail;
         HttpConfig? http;
+        StreamConfig? stream;
         try
         {
             http = root.First("http") is { } httpDirective ? CompileHttp(httpDirective.Block!) : null;
+            stream = root.First("stream") is { } streamDirective ? CompileStream(streamDirective) : null;
             mail = root.First("mail") is { } m ? CompileMail(m, http) : [];
             _upstreams ??= new UpstreamResolver(new Dictionary<string, UpstreamGroup>());
         }
@@ -84,6 +86,7 @@ public sealed partial class ConfigCompiler
             ErrorLogs = errorLogs,
             ShutdownTimeout = shutdown,
             Http = http,
+            Stream = stream,
             MailServers = mail,
             AccessLogs = _accessLogs,
             Upstreams = _upstreams,
@@ -156,6 +159,7 @@ public sealed partial class ConfigCompiler
         CompileRateZones(block);
         CompileConnectionZones(block);
         CompileProxyCaches(scope);
+        _ = ParseProxyBuffers(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
         foreach (Directive lf in block.All("log_format"))
         {
@@ -300,7 +304,61 @@ public sealed partial class ConfigCompiler
         return new UpstreamGroup(u.Args[0], peers, balancer, hashKey, consistent, randomTwo)
         {
             Keepalive = block.Last("keepalive") is { } ka ? NginxValues.ParseInt(ka) : 0,
+            HealthCheck = ParseHealthCheck(block),
         };
+    }
+
+    private static HealthCheckSettings? ParseHealthCheck(ConfigBlock block)
+    {
+        Directive? directive = block.Last("health_check");
+        if (directive is null)
+        {
+            return null;
+        }
+
+        TimeSpan interval = TimeSpan.FromSeconds(5);
+        TimeSpan timeout = TimeSpan.FromSeconds(1);
+        string uri = "/";
+        int status = 200;
+        HashSet<string> seen = [];
+        foreach (string arg in directive.Args)
+        {
+            int equals = arg.IndexOf('=');
+            if (equals <= 0 || !seen.Add(arg[..equals]))
+            {
+                throw ConfigException.InvalidValue(directive, arg);
+            }
+
+            string value = arg[(equals + 1)..];
+            switch (arg[..equals])
+            {
+                case "interval" when NginxValues.TryParseTime(value, out TimeSpan period) && period.TotalMilliseconds is >= 1 and <= int.MaxValue:
+                    interval = period;
+                    break;
+                case "timeout" when NginxValues.TryParseTime(value, out TimeSpan duration) && duration.TotalMilliseconds is >= 1 and <= int.MaxValue:
+                    timeout = duration;
+                    break;
+                case "uri" when value.StartsWith('/') && value.Length <= 2048 && value.All(c => c is > ' ' and <= '~' and not '#' and not '\\'):
+                    uri = value;
+                    break;
+                case "status" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int code) && code is >= 100 and <= 599:
+                    status = code;
+                    break;
+                default:
+                    throw ConfigException.InvalidValue(directive, arg);
+            }
+        }
+
+        foreach (Directive peer in block.All("server"))
+        {
+            (string host, _) = ParseHostPort(peer, peer.Args[0], 80);
+            if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
+            {
+                throw ConfigException.InvalidValue(peer, host);
+            }
+        }
+
+        return new HealthCheckSettings(interval, timeout, uri, status);
     }
 
     private static (string Host, int Port) ParseHostPort(Directive d, string value, int defaultPort)

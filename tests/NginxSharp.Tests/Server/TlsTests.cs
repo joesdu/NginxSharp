@@ -103,9 +103,8 @@ public sealed class TlsTests(TestContext testContext)
         using X509Certificate2 client = clientRequest.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(29), [1, 2, 3, 4]);
 
         _ = dir.Write("conf/client-ca.crt", ca.ExportCertificatePem());
-        _ = dir.Write("conf/client.crt", client.ExportCertificatePem());
-        _ = dir.Write("conf/client.key", clientKey.ExportPkcs8PrivateKeyPem());
-        File.WriteAllBytes(Path.Combine(dir.Path, "conf", "client.pfx"), client.Export(X509ContentType.Pfx, "test"));
+        using X509Certificate2 identity = client.CopyWithPrivateKey(clientKey);
+        File.WriteAllBytes(Path.Combine(dir.Path, "conf", "client.pfx"), identity.Export(X509ContentType.Pfx, "test"));
     }
 
     [TestMethod]
@@ -130,6 +129,46 @@ public sealed class TlsTests(TestContext testContext)
         Assert.AreEqual(ClientCertificatePolicy.Required, tls.ClientCertificate);
         Assert.AreEqual(1, tls.ClientVerifyDepth);
         Assert.IsTrue(tls.ValidateClientCertificate(client));
+    }
+
+    [TestMethod]
+    [DataRow("on", 495)]
+    [DataRow("optional", 200)]
+    public async Task ClientIdentityIsCheckedBeforeRewrite(string policy, int anonymousStatus)
+    {
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http { server {
+                listen 127.0.0.1:{{port}} ssl;
+                ssl_certificate local.crt; ssl_certificate_key local.key;
+                ssl_client_certificate client-ca.crt; ssl_verify_client {{policy}};
+                location / { return 200 authenticated; }
+            } }
+            """, dir => { WriteSelfSigned(dir, "local", "localhost"); WriteClientCertificate(dir); });
+        using var other = new TempDir();
+        WriteClientCertificate(other);
+        async Task<int> Fetch(string? prefix)
+        {
+            using X509Certificate2? identity = prefix is null ? null : X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(prefix, "conf", "client.pfx"), "test");
+            var options = new SslClientAuthenticationOptions
+            {
+                RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.Subject == "CN=localhost",
+                AllowTlsResume = false,
+            };
+            if (identity is not null)
+            {
+                Assert.IsTrue(identity.HasPrivateKey);
+                options.ClientCertificates = new X509CertificateCollection { identity };
+                options.LocalCertificateSelectionCallback = (_, _, _, _, _) => identity;
+            }
+            using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, SslOptions = options });
+            using HttpResponseMessage response = await client.GetAsync($"https://127.0.0.1:{port}/", testContext.CancellationToken);
+            return (int)response.StatusCode;
+        }
+
+        Assert.AreEqual(anonymousStatus, await Fetch(null));
+        Assert.AreEqual(200, await Fetch(server.Prefix));
+        Assert.AreEqual(495, await Fetch(other.Path));
     }
 
     [TestMethod]

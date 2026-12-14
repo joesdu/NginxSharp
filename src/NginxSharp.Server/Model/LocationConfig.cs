@@ -139,9 +139,13 @@ public sealed class LocationConfig
 
     public GzipSettings Gzip { get; init; } = GzipSettings.Disabled;
 
+    public ResponseFilterSettings ResponseFilters { get; init; } = ResponseFilterSettings.Disabled;
+
     public AccessLogTarget[] AccessLogs { get; init; } = [];
 
     public ProxySettings? Proxy { get; init; }
+
+    public GrpcSettings? Grpc { get; init; }
 
     internal Modules.Proxy.ProxyCacheSettings? ProxyCache { get; init; }
 

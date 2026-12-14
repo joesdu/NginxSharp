@@ -397,9 +397,9 @@ with(StringComparer.OrdinalIgnoreCase),         "Connection", "Keep-Alive", "Pro
         {
             if (!streaming)
             {
-                // Hold a bounded prefix before committing headers, then switch to backpressured streaming.
-                const int limit = 1024 * 1024;
-                await using var spool = new FileBufferingReadStream(source, 64 * 1024, limit, Path.GetTempPath);
+                // The spool moves the entire prefix to disk, not just the bytes above the memory threshold.
+                int limit = p.MaxTempFileSize == 0 ? p.BufferSize : p.MaxTempFileSize;
+                await using var spool = new FileBufferingReadStream(source, Math.Min(p.BufferSize, limit), limit, p.GetTempDirectory);
                 await TransferAsync(spool, Stream.Null, p.ReadTimeout, Timeout.InfiniteTimeSpan, token, limit: limit);
                 spool.Position = 0;
                 await TransferAsync(spool, response.Body, Timeout.InfiniteTimeSpan, ctx.Location.SendTimeout, token, limit: spool.Length);
@@ -415,7 +415,7 @@ with(StringComparer.OrdinalIgnoreCase),         "Connection", "Keep-Alive", "Pro
             flush.CancelAfter(Timeout.Infinite);
             await TransferAsync(source, response.Body, p.ReadTimeout, ctx.Location.SendTimeout, token, flushEach: true);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException or UnauthorizedAccessException)
         {
             if (ctx.Aborted)
             {

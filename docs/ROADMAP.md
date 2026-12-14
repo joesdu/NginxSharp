@@ -24,22 +24,24 @@
 - [ ] 跨重载限流状态
 - [x] `real_ip`、PROXY protocol、`geo` CIDR 匹配
 - [x] `proxy_buffering`、`proxy_request_buffering` 开关
-- [ ] nginx 等价的缓冲区及临时文件参数
+- [x] 代理响应缓冲：内存阈值、临时文件上限和目录（非完整 nginx 缓冲调度）
 - [x] `ssl_client_certificate`（mTLS，证书链验证）
 - [ ] `ssl_session_*`、`ssl_ciphers` 映射
-- [ ] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
-- [ ] 主动健康检查（扩展指令，`health_check`）
+- [x] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
+- [x] 主动健康检查（有限 HTTP `health_check` 指令；状态为进程内）
 - [x] 指标端点（有限 `stub_status` 兼容输出；Prometheus 指标待完成）
 
 ### M3：扩展模块
 - [x] `proxy_cache` / `proxy_cache_path`（有限进程内内存缓存；磁盘缓存和完整 nginx 策略待完成）
-- [ ] `fastcgi_pass`（PHP-FPM）、`uwsgi_pass`、`grpc_pass`
-- [ ] `stream {}`（TCP/UDP 四层代理）
-- [ ] `sub_filter`、`ssi`
+- [ ] `fastcgi_pass`（PHP-FPM）、`uwsgi_pass`
+- [x] `grpc_pass`（HTTP/2 gRPC 转发）
+- [x] `stream {}`（固定上游 TCP/UDP 四层代理；不含变量、TLS、Unix socket 或动态 upstream）
+- [x] 有界 `sub_filter` / `sub_filter_once` / `sub_filter_types` 与安全 SSI `echo`（不支持 `exec`、文件包含）
 - [x] HTTP/3（`listen ... quic`，Kestrel QUIC；需要 TLS 与平台支持）
 
 ### M4：性能与运维
-- [ ] 基准测试（`wrk` / `bombardier`）对标 nginx，热路径零分配优化
+- [x] 基准测试工具链（PowerShell + k6 对比 nginx/Native AOT；结果不作为 CI 门禁）
+- [ ] 热路径零分配优化与跨平台基线
 - [x] Native AOT 发布（按需启用、体积优先）
 - [ ] 评估静态正则源生成及动态配置正则的运行开销
 - [ ] 配置差异热重载：只重建变化的 server

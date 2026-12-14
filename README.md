@@ -7,7 +7,7 @@ NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法�
 
 > 当前版本为早期开发版本（0.1.4）。支持明文 HTTP/2 prior knowledge；HTTP/3 需要 TLS、QUIC 和目标平台支持。兼容性以测试覆盖和 `docs/COMPATIBILITY.md` 为准，不承诺完全替代 nginx。
 
-[English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [开发计划](docs/ROADMAP.md)
+[English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [兼容性矩阵](docs/COMPATIBILITY.md) · [开发计划](docs/ROADMAP.md)
 
 ## 特性
 
@@ -16,8 +16,8 @@ NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法�
 - 静态文件、`root`、`alias`、`index`、`try_files`、自动目录索引、缓存相关响应头
 - `rewrite`、`return`、`set`、`if`、`error_page` 和内部重定向
 - `allow`/`deny`、`auth_basic`、请求头过滤、gzip、字符集和请求体大小限制
-- `proxy_pass`、请求头转发、超时、重试、WebSocket 和 upstream 负载均衡
-- TLS/SNI、HTTP/2、多监听、热重载、mTLS、`limit_conn`/`limit_rate`、`stub_status`、日志和命名管道控制通道
+- `proxy_pass`、请求头转发、超时、重试、WebSocket、upstream 负载均衡和有限 gRPC 转发
+- TLS/SNI、HTTP/2、多监听、热重载、mTLS、`limit_conn`/`limit_rate`、`stub_status`、stream TCP/UDP、日志和命名管道控制通道
 - 单元测试与真实 Kestrel 集成测试
 
 未知指令和不支持的关键策略（如 `auth_request`、`stream`、FastCGI 和部分缓存策略）会使配置检查失败。其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。

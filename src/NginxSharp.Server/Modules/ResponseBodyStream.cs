@@ -14,6 +14,9 @@ namespace NginxSharp.Server.Modules;
 public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Stream
 {
     private bool _decided;
+    private bool _filtering;
+    private bool _filterDisabled;
+    private MemoryStream? _filterBuffer;
     private GZipStream? _gzip;
     private ResponseRateLimiter? _rateLimiter;
 
@@ -41,6 +44,11 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
 
     public override async Task FlushAsync(CancellationToken cancellationToken)
     {
+        if (ShouldFilter())
+        {
+            return;
+        }
+
         Decide();
         if (_gzip is not null)
         {
@@ -62,6 +70,50 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
 
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        if (ShouldFilter())
+        {
+            if (_filterBuffer!.Length + buffer.Length > ResponseBodyFilter.MaxInputBytes)
+            {
+                _filtering = false;
+                _filterDisabled = true;
+                byte[] pending = _filterBuffer.ToArray();
+                _filterBuffer.Dispose();
+                _filterBuffer = null;
+                await WriteCoreAsync(pending, cancellationToken);
+            }
+            else
+            {
+                await _filterBuffer.WriteAsync(buffer, cancellationToken);
+                return;
+            }
+        }
+
+        await WriteCoreAsync(buffer, cancellationToken);
+    }
+
+    /// <summary>Finishes body filters and the gzip stream (writes the trailer) at the end of the request.</summary>
+    public async Task CompleteAsync()
+    {
+        if (_filtering)
+        {
+            byte[] original = _filterBuffer!.ToArray();
+            _filterBuffer.Dispose();
+            _filterBuffer = null;
+            _filtering = false;
+            byte[] transformed = ResponseBodyFilter.Transform(ctx, original);
+            ctx.Response.ContentLength = null;
+            await WriteCoreAsync(transformed, ctx.Http.RequestAborted);
+        }
+
+        if (_gzip is not null)
+        {
+            await _gzip.DisposeAsync();
+            _gzip = null;
+        }
+    }
+
+    private async ValueTask WriteCoreAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    {
         Decide();
         UncompressedBytes += buffer.Length;
         if (_gzip is not null)
@@ -75,14 +127,20 @@ public sealed class ResponseBodyStream(Stream inner, RequestContext ctx) : Strea
         BytesWritten += buffer.Length;
     }
 
-    /// <summary>Finishes the gzip stream (writes the trailer). Called once at the end of the request.</summary>
-    public async Task CompleteAsync()
+    private bool ShouldFilter()
     {
-        if (_gzip is not null)
+        if (_filtering || _filterDisabled || !ResponseBodyFilter.ShouldBuffer(ctx))
         {
-            await _gzip.DisposeAsync();
-            _gzip = null;
+            return _filtering;
         }
+
+        _filtering = true;
+        _filterBuffer = new MemoryStream();
+        ctx.Response.ContentLength = null;
+        _ = ctx.Response.Headers.Remove(HeaderNames.AcceptRanges);
+        _ = ctx.Response.Headers.Remove(HeaderNames.ETag);
+        _ = ctx.Response.Headers.Remove(HeaderNames.LastModified);
+        return true;
     }
 
     private ValueTask ThrottleAsync(int bytes, CancellationToken cancellationToken)
