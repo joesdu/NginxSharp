@@ -26,9 +26,9 @@
 | 邮件代理 | 部分实现 | POP3、IMAP、SMTP 代理和 auth_http；不提供邮箱存储或 STARTTLS/STLS。 |
 | `proxy_buffering` / `proxy_request_buffering` | 部分实现 | 开关有效；`proxy_buffer_size` / `proxy_buffers` 限制响应内存阈值（最多 64 KiB），`proxy_max_temp_file_size` 限制响应暂存前缀（最多 1 MiB，0 禁止落盘），`proxy_temp_path` 仅支持单个静态目录。请求体缓冲独立。 |
 | `proxy_cache` | 部分实现 | 进程内内存缓存，仅公开 GET、200、定长响应；重载清空，不提供磁盘持久化。 |
-| `limit_req` | 已实现 | 进程内区域、burst、delay、dry-run；状态不跨重载。 |
+| `limit_req` | 已实现 | 进程内区域、burst、delay、dry-run；同名且定义不变的 zone 跨重载继承 debt。 |
 | `real_ip`、PROXY protocol、`geo` | 已实现 | 支持 IPv4/IPv6 CIDR、递归 real IP 和 PROXY v1/v2。 |
-| `limit_conn` / `limit_rate` | 已实现 | 进程内连接计数和响应限速；状态不跨重载。 |
+| `limit_conn` / `limit_rate` | 已实现 | 进程内连接计数和响应限速；同名且定义不变的 `limit_conn_zone` 跨重载继承活跃计数，响应限速按请求继续生效。 |
 | mTLS | 部分实现 | 支持 `ssl_client_certificate`、`ssl_verify_client` 和验证深度；证书吊销检查尚未实现。 |
 | `stub_status` / Prometheus 指标 | 部分实现 | `stub_status` 与显式 `prometheus_metrics` 均为进程内统计；不支持完整 nginx 状态集或多进程聚合。 |
 | 主动 upstream 健康检查 | 部分实现 | 支持 `health_check interval=... timeout=... uri=... status=...`；仅 HTTP 健康探测，状态为进程内。 |

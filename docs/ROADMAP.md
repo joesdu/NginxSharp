@@ -21,7 +21,7 @@
 ### M2：生产强化
 - [x] `limit_req`（进程内区域、突发、延迟与 dry run）
 - [x] `limit_conn` / `limit_rate`（进程内连接计数与响应限速）
-- [ ] 跨重载限流状态
+- [x] 跨重载限流状态（按 zone 定义继承；定义变化时重置）
 - [x] `real_ip`、PROXY protocol、`geo` CIDR 匹配
 - [x] `proxy_buffering`、`proxy_request_buffering` 开关
 - [x] 代理响应缓冲：内存阈值、临时文件上限和目录（非完整 nginx 缓冲调度）
