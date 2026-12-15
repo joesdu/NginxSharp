@@ -5,7 +5,7 @@
 
 NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-style configuration. It is intended for environments where native nginx cannot be installed, for pure-.NET deployments, and for reusing existing `nginx.conf` files on Windows or Linux.
 
-> This is an early development release (0.1.4). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/COMPATIBILITY.md`.
+> This is an early development release (0.1.5). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/COMPATIBILITY.md`.
 
 [中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Compatibility matrix](docs/COMPATIBILITY.md) · [Roadmap](docs/ROADMAP.md)
 
