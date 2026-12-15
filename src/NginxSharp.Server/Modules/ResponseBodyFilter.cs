@@ -23,7 +23,7 @@ public static partial class ResponseBodyFilter
     {
         LocationConfig location = ctx.Location;
         HttpResponse response = ctx.Response;
-        return location.ResponseFilters.HasBodyFilter
+        return !location.PrometheusMetrics && location.ResponseFilters.HasBodyFilter
             && ctx.Method != "HEAD"
             && response.StatusCode is 200 or 403 or 404
             && response.Headers.ContentEncoding.Count == 0

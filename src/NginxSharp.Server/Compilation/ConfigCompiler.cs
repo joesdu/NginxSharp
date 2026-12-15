@@ -134,6 +134,7 @@ public sealed partial class ConfigCompiler
     private HttpConfig CompileHttp(ConfigBlock block)
     {
         var scope = new Scope(block, null);
+        ValidateTlsOptions(block);
 
         // Register the actual instances before resolving sources, including forward references.
         List<Action> compileLookups = [];
@@ -158,6 +159,8 @@ public sealed partial class ConfigCompiler
 
         CompileRateZones(block);
         CompileConnectionZones(block);
+        _ = CompileRateLimit(scope);
+        _ = CompileConnectionLimit(scope);
         CompileProxyCaches(scope);
         _ = ParseProxyBuffers(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
@@ -214,6 +217,8 @@ public sealed partial class ConfigCompiler
             Servers = servers,
             ListenGroups = BuildListenGroups(servers),
             Upstreams = upstreams,
+            RateZones = _rateZones,
+            ConnectionZones = _connectionZones,
             KeepAliveTimeout = scope.Get("keepalive_timeout") is { } kt ? NginxValues.ParseTime(kt) : TimeSpan.FromSeconds(75),
             KeepAliveRequests = scope.Get("keepalive_requests") is { } kr ? NginxValues.ParseInt(kr) : 1000,
             ClientHeaderTimeout = scope.Get("client_header_timeout") is { } cht ? NginxValues.ParseTime(cht) : TimeSpan.FromSeconds(60),
@@ -387,6 +392,7 @@ public sealed partial class ConfigCompiler
     {
         ConfigBlock block = s.Block!;
         Scope scope = httpScope.Child(block);
+        ValidateTlsOptions(block);
         var listens = block.All("listen").Select(ParseListen).ToList();
         if (listens.Count == 0)
         {
@@ -399,12 +405,13 @@ public sealed partial class ConfigCompiler
             names = [""];
         }
 
+        TlsHandshakePolicy handshake = CompileHandshakePolicy(scope, listens, s);
         var server = new ServerConfig
         {
             Index = index,
             Names = names,
             Listens = listens,
-            Tls = listens.Any(l => l.Ssl) ? LoadTls(scope, s) : null,
+            Tls = listens.Any(l => l.Ssl) ? LoadTls(scope, s) with { Handshake = handshake } : null,
             Http2 = scope.Flag("http2", false),
             MergeSlashes = scope.Flag("merge_slashes", true),
         };
@@ -578,6 +585,19 @@ public sealed partial class ConfigCompiler
                 }
 
                 byKey[listen.Key] = entry;
+            }
+        }
+
+        foreach (var entry in byKey.Values.Where(e => e.Listen.Ssl))
+        {
+            TlsHandshakePolicy? policy = null;
+            foreach (TlsSettings tls in entry.Servers.Select(s => s.Tls).OfType<TlsSettings>())
+            {
+                policy ??= tls.Handshake;
+                if (!policy.Matches(tls.Handshake))
+                {
+                    throw new ConfigException($"conflicting TLS session or cipher policies for {entry.Listen.Key}");
+                }
             }
         }
 

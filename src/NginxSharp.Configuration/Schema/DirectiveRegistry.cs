@@ -299,11 +299,11 @@ public static class DirectiveRegistry
         Add("ssl_certificate_key", H | S, 1, 1, repeat: true);
         Add("ssl_password_file", H | S, 1, 1);
         Add("ssl_protocols", H | S, 1, More);
-        NoOp("ssl_ciphers", H | S, 1, 1);
-        NoOpFlag("ssl_prefer_server_ciphers", H | S);
-        NoOp("ssl_session_cache", H | S, 1, 2);
-        NoOp("ssl_session_timeout", H | S, 1, 1);
-        NoOpFlag("ssl_session_tickets", H | S);
+        Add("ssl_ciphers", H | S, 1, 1);
+        Flag("ssl_prefer_server_ciphers", H | S);
+        Add("ssl_session_cache", H | S, 1, 2);
+        Add("ssl_session_timeout", H | S, 1, 1);
+        Flag("ssl_session_tickets", H | S);
         NoOp("ssl_dhparam", H | S, 1, 1);
         NoOp("ssl_ecdh_curve", H | S, 1, 1);
         NoOp("ssl_buffer_size", H | S, 1, 1);
@@ -400,6 +400,7 @@ public static class DirectiveRegistry
         Add("grpc_pass", L | LIF, 1, 1);
         Add("grpc_set_header", HSL, 2, 2, repeat: true);
         Add("stub_status", S | L, 0, 1);
+        Add("prometheus_metrics", L, 0, 0);
         Unsupported("mirror", HSL, 1, 1);
         Unsupported("auth_request", HSL, 1, 1);
         Unsupported("auth_request_set", HSL, 2, 2);

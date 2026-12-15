@@ -109,6 +109,8 @@ public sealed class LocationConfig
 
     public bool StubStatus { get; init; }
 
+    internal bool PrometheusMetrics { get; init; }
+
     public MimeTypes Types { get; init; } = MimeTypes.Default;
 
     public string DefaultType { get; init; } = "text/plain";

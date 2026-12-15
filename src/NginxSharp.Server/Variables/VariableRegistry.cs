@@ -235,7 +235,7 @@ public sealed class VariableRegistry
             ["upstream_response_time"] = ctx => ctx.UpstreamResponseTime,
             ["upstream_connect_time"] = ctx => ctx.UpstreamConnectTime,
             ["upstream_header_time"] = ctx => ctx.UpstreamHeaderTime,
-            ["limit_rate"] = _ => "0",
+            ["limit_rate"] = ctx => (ctx.Location?.LimitRate ?? 0).ToString(CultureInfo.InvariantCulture),
             ["gzip_ratio"] = ctx => ctx.Body is { Compressed: true, UncompressedBytes: > 0 } b ? (b.UncompressedBytes / (double)Math.Max(1, b.BytesWritten)).ToString("F2", CultureInfo.InvariantCulture) : "",
             ["http2"] = ctx => ctx.Request.Protocol == "HTTP/2" ? (ctx.Request.IsHttps ? "h2" : "h2c") : "",
             ["ssl_protocol"] = ctx => ctx.Http.Features.Get<ITlsHandshakeFeature>()?.Protocol switch

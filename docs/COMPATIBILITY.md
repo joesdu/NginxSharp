@@ -21,6 +21,7 @@
 | rewrite/access/auth_basic | 已实现 | 覆盖常用 rewrite 条件、allow/deny、htpasswd 和 satisfy。 |
 | 反向代理/upstream | 已实现 | URI 替换、头部、超时、WebSocket、重试和负载均衡。 |
 | HTTP/2、TLS、SNI | 已实现 | h2c prior knowledge、TLS HTTP/2 和 SNI。 |
+| TLS session/cipher controls | 部分实现 | `ssl_session_tickets`、`ssl_session_cache`、`ssl_session_timeout` 和 Linux/OpenSSL `ssl_ciphers` 映射到 Kestrel；共享 session cache、session timeout 和完整 cipher-string 语法不等价。 |
 | HTTP/3/QUIC | 部分实现 | 通过 `listen ... quic`；需要 TLS 1.3、QUIC 库和平台支持。`http3`/`quic_retry` 指令本身不支持。 |
 | 邮件代理 | 部分实现 | POP3、IMAP、SMTP 代理和 auth_http；不提供邮箱存储或 STARTTLS/STLS。 |
 | `proxy_buffering` / `proxy_request_buffering` | 部分实现 | 开关有效；`proxy_buffer_size` / `proxy_buffers` 限制响应内存阈值（最多 64 KiB），`proxy_max_temp_file_size` 限制响应暂存前缀（最多 1 MiB，0 禁止落盘），`proxy_temp_path` 仅支持单个静态目录。请求体缓冲独立。 |
@@ -29,7 +30,7 @@
 | `real_ip`、PROXY protocol、`geo` | 已实现 | 支持 IPv4/IPv6 CIDR、递归 real IP 和 PROXY v1/v2。 |
 | `limit_conn` / `limit_rate` | 已实现 | 进程内连接计数和响应限速；状态不跨重载。 |
 | mTLS | 部分实现 | 支持 `ssl_client_certificate`、`ssl_verify_client` 和验证深度；证书吊销检查尚未实现。 |
-| `stub_status` / 指标端点 | 部分实现 | 提供进程内 nginx 风格文本状态；不是 Prometheus 端点，连接统计按请求近似。 |
+| `stub_status` / Prometheus 指标 | 部分实现 | `stub_status` 与显式 `prometheus_metrics` 均为进程内统计；不支持完整 nginx 状态集或多进程聚合。 |
 | 主动 upstream 健康检查 | 部分实现 | 支持 `health_check interval=... timeout=... uri=... status=...`；仅 HTTP 健康探测，状态为进程内。 |
 | FastCGI、uWSGI、SCGI | 不支持 | 仅识别部分指令，不建立对应协议连接。 |
 | gRPC | 部分实现 | 支持 HTTP/2 `grpc_pass`、请求头和响应 trailers；不支持完整 gRPC 重试策略。 |
@@ -40,7 +41,7 @@
 
 ## 明确的 NoOp 配置
 
-以下类别只为兼容常见 nginx 配置而接受：worker/daemon 参数、sendfile 和 socket 调优、部分 HTTP/2 缓冲设置、文件打开缓存、哈希表大小、TLS session/cipher 调优、`proxy_busy_buffers_size` 和 `proxy_temp_file_write_size` 等。它们不会改变 NginxSharp 的运行时行为。
+以下类别只为兼容常见 nginx 配置而接受：worker/daemon 参数、sendfile 和 socket 调优、部分 HTTP/2 缓冲设置、文件打开缓存、哈希表大小、`proxy_busy_buffers_size` 和 `proxy_temp_file_write_size` 等。TLS session/cipher 指令中，`ssl_ciphers` 在 Linux/OpenSSL 上会应用到 Kestrel，`ssl_session_tickets` 与 `ssl_session_cache` 会控制 TLS 恢复；共享 session cache、session timeout 和完整 nginx cipher-string 语法仍不等价。
 
 ## 变量边界
 

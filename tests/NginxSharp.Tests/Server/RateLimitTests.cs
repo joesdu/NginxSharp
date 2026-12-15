@@ -123,6 +123,74 @@ public sealed class RateLimitTests(TestContext testContext)
     }
 
     [TestMethod]
+    public async Task ReloadKeepsDebtButUsesNewMapAndResetsChangedZones()
+    {
+        int port = TestConfig.FreePort();
+        string Site(string key, int rate) => $$"""
+            events {} http {
+                map $uri $bucket { default {{key}}; }
+                limit_req_zone $bucket zone=login:32k rate={{rate}}r/m;
+                server { listen 127.0.0.1:{{port}}; limit_req zone=login; limit_req_status 429; deny all; }
+            }
+            """;
+        await using RunningServer server = await RunningServer.StartAsync(Site("one", 1));
+        using HttpClient client = RunningServer.Client(port);
+        async Task Check(HttpStatusCode status)
+        {
+            using HttpResponseMessage response = await client.GetAsync("/", testContext.CancellationToken);
+            Assert.AreEqual(status, response.StatusCode);
+        }
+
+        await Check(HttpStatusCode.Forbidden);
+        Assert.IsNull(await server.Host.ReloadAsync());
+        await Check(HttpStatusCode.TooManyRequests);
+        _ = server.Dir.Write("conf/nginx.conf", Site("two", 1));
+        Assert.IsNull(await server.Host.ReloadAsync());
+        await Check(HttpStatusCode.Forbidden);
+        _ = server.Dir.Write("conf/nginx.conf", Site("one", 1));
+        Assert.IsNull(await server.Host.ReloadAsync());
+        await Check(HttpStatusCode.TooManyRequests);
+        _ = server.Dir.Write("conf/nginx.conf", Site("one", 0));
+        Assert.IsNotNull(await server.Host.ReloadAsync());
+        await Check(HttpStatusCode.TooManyRequests);
+        _ = server.Dir.Write("conf/nginx.conf", Site("one", 2));
+        Assert.IsNull(await server.Host.ReloadAsync());
+        await Check(HttpStatusCode.Forbidden);
+    }
+
+    [TestMethod]
+    public async Task ActiveConnectionSurvivesReloadAndReleasesIntoNewGeneration()
+    {
+        using var upstream = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http {
+                limit_conn_zone $binary_remote_addr zone=ip:32k;
+                server { listen 127.0.0.1:{{port}}; limit_conn ip 1; limit_conn_status 429;
+                    location /hold { proxy_pass http://{{upstream.LocalEndpoint}}; }
+                    location /check { deny all; }
+                }
+            }
+            """);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        using HttpClient client = RunningServer.Client(port);
+        Task<HttpResponseMessage> pending = client.GetAsync("/hold", deadline.Token);
+        using var back = await upstream.AcceptTcpClientAsync(deadline.Token);
+        using var reader = new StreamReader(back.GetStream());
+        while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
+        Assert.IsNull(await server.Host.ReloadAsync());
+        using HttpResponseMessage blocked = await client.GetAsync("/check", deadline.Token);
+        Assert.AreEqual(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        await back.GetStream().WriteAsync("HTTP/1.0 204 No Content\r\n\r\n"u8.ToArray(), deadline.Token);
+        using HttpResponseMessage held = await pending;
+        Assert.AreEqual(HttpStatusCode.NoContent, held.StatusCode);
+        using HttpResponseMessage released = await client.GetAsync("/check", deadline.Token);
+        Assert.AreEqual(HttpStatusCode.Forbidden, released.StatusCode);
+    }
+
+    [TestMethod]
     public async Task PreaccessInheritsRulesAndReportsDryRunWithoutBlocking()
     {
         int port = TestConfig.FreePort();
