@@ -177,7 +177,7 @@ server {
 
 ### 访问限流、状态和 mTLS
 
-连接数和响应速率限制使用进程内状态，重载后会清空：
+连接数和响应速率限制使用进程内状态；重载时同名且定义不变的限流 zone 会保留状态，修改 zone key、大小或速率后会创建新状态：
 
 ```nginx
 http {
@@ -206,7 +206,7 @@ server {
 }
 ```
 
-先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。`stub_status` 是 nginx 风格文本输出；Prometheus 端点使用显式 `prometheus_metrics;`，默认不暴露。TLS cipher 映射需要 Linux/OpenSSL；证书吊销检查尚未实现。
+先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。限流 zone 只有定义等价时跨重载保留；Prometheus 端点使用显式 `prometheus_metrics;`，默认不暴露。TLS cipher 映射需要 Linux/OpenSSL；证书吊销检查尚未实现。
 
 ## 7. 边缘代理隔离验收（自 v0.1.1 起）
 
