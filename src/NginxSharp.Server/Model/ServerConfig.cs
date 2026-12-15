@@ -110,6 +110,12 @@ public sealed class ServerConfig
 
     public bool Http2 { get; init; }
 
+    /// <summary><c>http3</c>: whether HTTP/3 requests are served; off answers them with 421.</summary>
+    public bool Http3 { get; init; } = true;
+
+    /// <summary><c>quic_retry</c>: validate client addresses with a Retry packet (process-wide in MsQuic).</summary>
+    public bool QuicRetry { get; init; }
+
     public bool MergeSlashes { get; init; } = true;
 
     public override string ToString() => $"server {PrimaryName}";

@@ -35,18 +35,4 @@ internal static partial class CgiHandler
         packet.Write(size);
         packet.Write(bytes);
     }
-
-    private static async Task<CgiResponse> ReadUwsgiAsync(NetworkStream stream, CancellationTokenSource cts, TimeSpan timeout)
-    {
-        using var output = new MemoryStream();
-        byte[] buffer = new byte[16384];
-        while (true)
-        {
-            cts.CancelAfter(timeout);
-            int count = await stream.ReadAsync(buffer, cts.Token);
-            if (count == 0) return ParseResponse(output.ToArray(), allowHttp: true);
-            if (output.Length + count > MaxResponse) throw new InvalidDataException("oversized uWSGI response");
-            output.Write(buffer, 0, count);
-        }
-    }
 }

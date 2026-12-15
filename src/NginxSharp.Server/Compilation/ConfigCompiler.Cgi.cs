@@ -24,7 +24,8 @@ public sealed partial class ConfigCompiler
                     throw ConfigException.InvalidValue(d, d.Args[2]);
                 }
             }
-            else if (d.Name is "fastcgi_read_timeout" or "uwsgi_read_timeout")
+            else if (d.Name is "fastcgi_read_timeout" or "uwsgi_read_timeout" or "fastcgi_connect_timeout" or "uwsgi_connect_timeout" or
+                "fastcgi_send_timeout" or "uwsgi_send_timeout")
             {
                 if (NginxValues.ParseTime(d).TotalMilliseconds is <= 0 or > int.MaxValue)
                 {
@@ -50,12 +51,17 @@ public sealed partial class ConfigCompiler
 
         string protocol = pass.Name == "fastcgi_pass" ? "fastcgi" : "uwsgi";
         string target = pass.Args[0];
-        if (target.Contains('$') || target.Contains('/') || target.StartsWith("unix:", StringComparison.Ordinal))
+        Upstreams.UpstreamGroup? group;
+        if (target.Contains('$') || (target.Contains('/') && !target.StartsWith("unix:", StringComparison.Ordinal)))
         {
             throw ConfigException.InvalidValue(pass, target);
         }
 
-        if (!_upstreams.Named.TryGetValue(target, out Upstreams.UpstreamGroup? group))
+        if (target.StartsWith("unix:", StringComparison.Ordinal))
+        {
+            group = new Upstreams.UpstreamGroup(target, [Upstreams.UpstreamPeer.Unix(ParseUnixPath(pass, target))], Upstreams.BalancerKind.RoundRobin, isImplicit: true);
+        }
+        else if (!_upstreams.Named.TryGetValue(target, out group))
         {
             (string host, int port) = ParseStreamEndpoint(pass);
             var peer = new Upstreams.UpstreamPeer(host, port, 1, 1, TimeSpan.FromSeconds(10), false, false);
@@ -64,7 +70,15 @@ public sealed partial class ConfigCompiler
 
         CgiParameter[] parameters = [.. scope.GetAll(protocol + "_param").Select(d =>
             new CgiParameter(d.Args[0], ComplexValue.Parse(d.Args[1], _variables), d.Args.Count == 3))];
-        TimeSpan timeout = scope.Get(protocol + "_read_timeout") is { } rt ? NginxValues.ParseTime(rt) : TimeSpan.FromSeconds(60);
-        return new CgiSettings(protocol, group, parameters, timeout);
+        TimeSpan Time(string name) => scope.Get($"{protocol}_{name}") is { } d ? NginxValues.ParseTime(d) : TimeSpan.FromSeconds(60);
+        return new CgiSettings(protocol, group, parameters, Time("read_timeout"))
+        {
+            ConnectTimeout = Time("connect_timeout"),
+            SendTimeout = Time("send_timeout"),
+            NextUpstream = ParseNextUpstream(scope.Get(protocol + "_next_upstream")),
+            NextUpstreamTries = scope.Get(protocol + "_next_upstream_tries") is { } tries ? NginxValues.ParseInt(tries) : 0,
+            NextUpstreamTimeout = scope.Get(protocol + "_next_upstream_timeout") is { } nt ? NginxValues.ParseTime(nt) : TimeSpan.Zero,
+            KeepConn = protocol == "fastcgi" && scope.Flag("fastcgi_keep_conn", false),
+        };
     }
 }

@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
 using NginxSharp.Server.Model;
@@ -11,7 +13,8 @@ namespace NginxSharp.Server.Hosting;
 internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
 {
     private readonly CancellationTokenSource _stop = new();
-    private readonly List<TcpListener> _tcpListeners = [];
+    private readonly List<Socket> _tcpListeners = [];
+    private readonly List<string> _unixPaths = [];
     private readonly List<UdpClient> _udpListeners = [];
     private readonly List<Task> _loops = [];
     private readonly HashSet<Task> _sessions = [];
@@ -25,12 +28,26 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
             for (int index = 0; index < config.Servers.Count; index++)
             {
                 StreamServerConfig server = config.Servers[index];
-                if (server.Listen.Protocol == StreamProtocol.Tcp)
+                if (server.Listen.UnixPath is { } path)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    _tcpListeners.Add(socket);
+                    socket.Bind(new UnixDomainSocketEndPoint(path));
+                    _unixPaths.Add(path);
+                    socket.Listen(511);
+                    _loops.Add(AcceptTcpAsync(socket, index, _stop.Token));
+                }
+                else if (server.Listen.Protocol == StreamProtocol.Tcp)
                 {
                     var listener = new TcpListener(server.Listen.Address ?? IPAddress.Any, server.Listen.Port);
                     listener.Start();
-                    _tcpListeners.Add(listener);
-                    _loops.Add(AcceptTcpAsync(listener, index, _stop.Token));
+                    _tcpListeners.Add(listener.Server);
+                    _loops.Add(AcceptTcpAsync(listener.Server, index, _stop.Token));
                 }
                 else
                 {
@@ -49,20 +66,20 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         }
     }
 
-    private async Task AcceptTcpAsync(TcpListener listener, int index, CancellationToken token)
+    private async Task AcceptTcpAsync(Socket listener, int index, CancellationToken token)
     {
         try
         {
             while (!token.IsCancellationRequested)
             {
-                TcpClient client = await listener.AcceptTcpClientAsync(token);
+                Socket client = await listener.AcceptAsync(token);
                 if (!_slots.Wait(0, CancellationToken.None))
                 {
                     client.Dispose();
                     continue;
                 }
 
-                Task session = ProxyTcpAsync(client, current().Stream!.Servers[index].ProxyPass, token);
+                Task session = ProxyTcpAsync(client, current().Stream!.Servers[index], token);
                 lock (_sessions) _sessions.Add(session);
                 _ = ForgetAsync(session);
             }
@@ -72,12 +89,33 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         }
     }
 
-    private async Task ProxyTcpAsync(TcpClient client, StreamProxyTarget target, CancellationToken token)
+    private async Task ProxyTcpAsync(Socket client, StreamServerConfig server, CancellationToken token)
     {
-        using (client)
+        StreamProxyTarget target = server.ProxyPass;
+        await using (var clientStream = new NetworkStream(client, ownsSocket: true))
         {
+            SslStream? tls = null;
             try
             {
+                Stream downstream = clientStream;
+                if (server.Tls is not null)
+                {
+                    tls = new SslStream(clientStream, leaveInnerStreamOpen: true);
+                    using var handshake = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    handshake.CancelAfter(server.HandshakeTimeout);
+                    try
+                    {
+                        await tls.AuthenticateAsServerAsync(server.ServerOptions(), handshake.Token);
+                    }
+                    catch (Exception ex) when (!token.IsCancellationRequested && ex is AuthenticationException or IOException or OperationCanceledException)
+                    {
+                        current().ErrorLog.Log(DiagnosticLevel.Info, $"SSL handshake failed on {server.Listen} ({ex.GetType().Name})");
+                        return;
+                    }
+
+                    downstream = tls;
+                }
+
                 HashSet<UpstreamPeer> tried = [];
                 while (!token.IsCancellationRequested)
                 {
@@ -91,19 +129,30 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
                     bool connected = false;
                     try
                     {
-                        using TcpClient upstream = new();
+                        string host = peer?.Host ?? (target.UnixPath is { } unix ? UpstreamClients.UnixHost(unix) : target.Host);
+                        Stream upstream;
                         using (var connect = CancellationTokenSource.CreateLinkedTokenSource(token))
                         {
                             connect.CancelAfter(current().Stream!.ConnectTimeout);
-                            await upstream.ConnectAsync(peer?.Host ?? target.Host, peer?.Port ?? target.Port, connect.Token);
+                            upstream = new NetworkStream(await UpstreamClients.ConnectSocketAsync(host, peer?.Port ?? target.Port, connect.Token), ownsSocket: true);
+                            if (server.UpstreamTls is { } upstreamTls)
+                            {
+                                var secured = new SslStream(upstream, leaveInnerStreamOpen: false);
+                                upstream = secured;
+                                await secured.AuthenticateAsClientAsync(upstreamTls.ClientOptions(target.Host), connect.Token);
+                            }
                         }
 
-                        connected = true;
-                        await ProxyBidirectionalAsync(client.GetStream(), upstream.GetStream(), token);
+                        await using (upstream)
+                        {
+                            connected = true;
+                            await ProxyBidirectionalAsync(downstream, upstream, token);
+                        }
+
                         return;
                     }
                     catch (Exception ex) when (!connected && peer is not null && !token.IsCancellationRequested &&
-                        ex is SocketException or OperationCanceledException)
+                        ex is SocketException or OperationCanceledException or AuthenticationException or IOException)
                     {
                         // Only retry before either direction could have transferred data.
                         tried.Add(peer);
@@ -123,6 +172,11 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
             }
             finally
             {
+                if (tls is not null)
+                {
+                    await tls.DisposeAsync();
+                }
+
                 _slots.Release();
             }
         }
@@ -225,7 +279,14 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
     {
         _ = timeout;
         await _stop.CancelAsync();
-        foreach (TcpListener listener in _tcpListeners) listener.Stop();
+        foreach (Socket listener in _tcpListeners) listener.Dispose();
+        foreach (string path in _unixPaths)
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         foreach (UdpClient listener in _udpListeners) listener.Dispose();
         try { await Task.WhenAll(_loops.Concat(GetSessions())); }
         catch (Exception) when (_stop.IsCancellationRequested) { }

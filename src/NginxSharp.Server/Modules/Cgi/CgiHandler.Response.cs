@@ -73,29 +73,4 @@ internal static partial class CgiHandler
 
         return status;
     }
-
-    private static void ValidateResponse(CgiResponse response, string method)
-    {
-        if (response.Status is 204 or 304 ? !response.Body.IsEmpty :
-            method != "HEAD" && response.Length is { } length && length != response.Body.Length)
-        {
-            throw new InvalidDataException("invalid CGI body length");
-        }
-    }
-
-    private static async Task ApplyResponseAsync(RequestContext ctx, CgiResponse response)
-    {
-        ctx.Status = ctx.Response.StatusCode = response.Status;
-        foreach ((string name, string value) in response.Headers)
-        {
-            ctx.Response.Headers.Append(name, value);
-        }
-
-        if (response.Status == 204) return;
-        ctx.Response.ContentLength = response.Length;
-        if (ctx.Method != "HEAD" && response.Status != 304)
-        {
-            await ctx.Response.Body.WriteAsync(response.Body, ctx.Http.RequestAborted);
-        }
-    }
 }

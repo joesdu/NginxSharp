@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Modules;
@@ -6,12 +7,15 @@ using NginxSharp.Server.Modules.StaticFiles;
 using NginxSharp.Server.Pipeline;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Util;
+using NginxSharp.Server.Variables;
 
 namespace NginxSharp.Tests.Server;
 
 [TestClass]
 public sealed class UnitTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     [DataRow("/a/b", "/a/b")]
     [DataRow("/a//b/", "/a/b/")]
@@ -32,6 +36,47 @@ public sealed class UnitTests
         Assert.AreEqual("/a//b", UriNormalizer.Normalize("/a/%2Fb", mergeSlashes: false));
         Assert.AreEqual("/a/b", UriNormalizer.Normalize("/a/%2Fb", mergeSlashes: true));
         Assert.AreEqual("/a/b", UriNormalizer.Normalize("/a/%2E/b", mergeSlashes: false));
+    }
+
+    [TestMethod]
+    public void ComplexValueHotPathReportsSingleResultAllocation()
+    {
+        using var dir = new TempDir();
+        RuntimeConfig config = TestConfig.Compile("events {} http { access_log off; server { listen 8080; } }", dir);
+        var http = new DefaultHttpContext();
+        http.Request.Method = "GET";
+        http.Request.Path = "/asset";
+        var ctx = new RequestContext(http, config);
+        var registry = new NginxSharp.Server.Variables.VariableRegistry();
+        ComplexValue value = ComplexValue.Parse("/prefix$uri:$request_method", registry);
+
+        Assert.AreEqual("/prefix/asset:GET", value.Evaluate(ctx));
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        const int iterations = 256;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string result = "";
+        for (int i = 0; i < iterations; i++)
+        {
+            result = value.Evaluate(ctx);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.AreEqual("/prefix/asset:GET", result);
+        TestContext.WriteLine($"ComplexValue multi-part allocation: {allocated / (double)iterations:F1} bytes/evaluation");
+        string? baselinePath = Environment.GetEnvironmentVariable("NGINXSHARP_BASELINE_OUTPUT");
+        if (baselinePath is not null)
+        {
+            File.WriteAllText(baselinePath, JsonSerializer.Serialize(new
+            {
+                iterations,
+                allocatedBytes = allocated,
+                bytesPerEvaluation = allocated / (double)iterations,
+            }));
+        }
+
+        Assert.IsTrue(allocated < iterations * 128, $"Expected one short result allocation per evaluation, observed {allocated} bytes.");
     }
 
     [TestMethod]

@@ -11,7 +11,8 @@ public sealed class FastCgiTests(TestContext testContext)
 {
     [TestMethod]
     [DataRow("uwsgi_pass missing;")]
-    [DataRow("fastcgi_pass unix:/tmp/fpm.sock;")]
+    [DataRow("fastcgi_pass 127.0.0.1:9000; fastcgi_next_upstream sometimes;")]
+    [DataRow("fastcgi_pass unix:;")]
     [DataRow("uwsgi_pass localhost:3031; fastcgi_pass localhost:9000;")]
     [DataRow("uwsgi_pass localhost:3031; proxy_pass http://localhost;")]
     [DataRow("fastcgi_param A b bad;")]
@@ -26,7 +27,7 @@ public sealed class FastCgiTests(TestContext testContext)
 
     [TestMethod]
     [DataRow("HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: X-Private\r\nX-Private: secret\r\n\r\nok", 201)]
-    [DataRow("Status: 200 OK\r\nContent-Length: 10\r\n\r\nshort", 502)]
+    [DataRow("Status: 200 OK\r\nContent-Length: 10\r\n\r\nshort", 0)]
     public async Task UwsgiUsesNamedGroupAndFramesPost(string reply, int status)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testContext.CancellationToken);
@@ -57,6 +58,13 @@ public sealed class FastCgiTests(TestContext testContext)
             await stream.ReadExactlyAsync(request, token);
             CollectionAssert.AreEqual("\u0009\0PATH_INFO\u0005\0/test\u000e\0CONTENT_LENGTH\u0001\u00003abc"u8.ToArray(), request);
             await stream.WriteAsync(Encoding.ASCII.GetBytes(reply), token);
+        }
+
+        if (status == 0)
+        {
+            // Streaming had started: a short body can only end in a broken connection.
+            _ = await Assert.ThrowsAsync<HttpRequestException>(() => pending);
+            return;
         }
 
         using HttpResponseMessage response = await pending;

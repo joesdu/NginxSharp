@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -10,6 +11,8 @@ public sealed class UpstreamClients : IDisposable
 {
     public static readonly HttpRequestOptionsKey<TimeSpan> ConnectTimeoutKey = new("nginx.connect_timeout");
     public static readonly HttpRequestOptionsKey<Action<TimeSpan>> ConnectedKey = new("nginx.connected");
+
+    private static readonly ConcurrentDictionary<string, string> UnixHosts = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Lazy<HttpMessageInvoker> _verifying = new(() => Create(verify: true));
     private readonly Lazy<HttpMessageInvoker> _nonVerifying = new(() => Create(verify: false));
@@ -26,6 +29,42 @@ public sealed class UpstreamClients : IDisposable
         if (_nonVerifying.IsValueCreated)
         {
             _nonVerifying.Value.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A stable host name standing for a unix domain socket. Request URIs and connection pools key on it, and the
+    /// connect callback maps it back to the socket path.
+    /// </summary>
+    internal static string UnixHost(string path)
+    {
+        string host = $"unix-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path)), 0, 10)}.invalid";
+        UnixHosts[host] = path;
+        return host;
+    }
+
+    /// <summary>Opens a stream socket to a host and port, or to the unix socket a <see cref="UnixHost"/> name stands for.</summary>
+    internal static async ValueTask<Socket> ConnectSocketAsync(string host, int port, CancellationToken token)
+    {
+        bool unix = UnixHosts.TryGetValue(host, out string? path);
+        Socket socket = unix ? new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified) : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            if (unix)
+            {
+                await socket.ConnectAsync(new UnixDomainSocketEndPoint(path!), token);
+            }
+            else
+            {
+                await socket.ConnectAsync(new DnsEndPoint(host, port), token);
+            }
+
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
     }
 
@@ -61,21 +100,15 @@ public sealed class UpstreamClients : IDisposable
         TimeSpan timeout = options.TryGetValue(ConnectTimeoutKey, out TimeSpan t) ? t : TimeSpan.FromSeconds(60);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         long started = Stopwatch.GetTimestamp();
+        Socket socket;
         try
         {
-            await socket.ConnectAsync(context.DnsEndPoint, cts.Token);
+            socket = await ConnectSocketAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, cts.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            socket.Dispose();
             throw new TimeoutException($"upstream timed out (110: Connection timed out) while connecting to upstream");
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
         }
 
         if (options.TryGetValue(ConnectedKey, out Action<TimeSpan>? connected))

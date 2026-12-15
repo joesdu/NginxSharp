@@ -133,6 +133,39 @@ public sealed class RequestContext
 
     public double ElapsedSeconds => Stopwatch.GetElapsedTime(StartTimestamp).TotalSeconds;
 
+    /// <summary>Copies routing, rewrite and variable state into a detached request that replays this one.</summary>
+    internal void CopyStateFrom(RequestContext source)
+    {
+        Server = source.Server;
+        Location = source.Location;
+        Uri = source.Uri;
+        Args = source.Args;
+        Method = source.Method;
+        RemoteAddress = source.RemoteAddress;
+        RemotePort = source.RemotePort;
+        IsInternal = source.IsInternal;
+        UriChanges = source.UriChanges;
+        LocationRewritten = source.LocationRewritten;
+        Captures = source.Captures;
+        RemoteUser = source.RemoteUser;
+        RequestFilename = source.RequestFilename;
+        DocumentRoot = source.DocumentRoot;
+        Variables = source.Variables is null ? null : new Dictionary<string, string>(source.Variables, StringComparer.Ordinal);
+    }
+
+    /// <summary>Copies the <c>$upstream_*</c> results of a detached request back for logging.</summary>
+    internal void CopyUpstreamFrom(RequestContext detached)
+    {
+        ProxyHost = detached.ProxyHost;
+        ProxyPort = detached.ProxyPort;
+        UpstreamAddr = detached.UpstreamAddr;
+        UpstreamStatus = detached.UpstreamStatus;
+        UpstreamResponseTime = detached.UpstreamResponseTime;
+        UpstreamConnectTime = detached.UpstreamConnectTime;
+        UpstreamHeaderTime = detached.UpstreamHeaderTime;
+        UpstreamResponse = detached.UpstreamResponse;
+    }
+
     public string? GetVariable(string name) => Variables?.GetValueOrDefault(name);
 
     public void SetVariable(string name, string value) => (Variables ??= [with(StringComparer.Ordinal)])[name] = value;

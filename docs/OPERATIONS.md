@@ -206,7 +206,7 @@ server {
 }
 ```
 
-先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。限流 zone 只有定义等价时跨重载保留；Prometheus 端点使用显式 `prometheus_metrics;`，默认不暴露。TLS cipher 映射需要 Linux/OpenSSL；证书吊销检查尚未实现。
+先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。限流 zone 只有定义等价时跨重载保留；Prometheus 端点使用显式 `prometheus_metrics;`，默认不暴露。`ssl_ciphers` 按 OpenSSL 规则求值：Linux 上直接生效；Windows 上 Schannel 由系统策略决定套件，若系统启用了列表之外的 TLS 1.2 套件，`-t` 会列出它们并失败，需用 `Disable-TlsCipherSuite` 关闭或放宽列表。证书吊销检查尚未实现。
 
 ## 7. 边缘代理隔离验收（自 v0.1.1 起）
 
@@ -245,7 +245,7 @@ http {
 - 只有可信代理能接触 PROXY 监听端口。v1/v2 头在 TLS 前读取；若 Xray 已终止 TLS，不要重复配置 `ssl`。普通 HTTP 客户端不能直接探测这个端口。核对 Xray 实际传来的地址是边缘节点还是用户。`$realip_remote_addr` 是连接对端，`$proxy_protocol_addr` 是代理声明的地址，`$remote_addr` 是信任规则处理后的地址。
 - 上例按 PROXY 声明地址限流。若该地址是 CDN 节点，不能据此区分用户。仅在独立核验 CDN 来源、可信上游确保覆盖客户端头后，才可改用 `real_ip_header CF-Connecting-IP`。`real_ip_recursive on` 适用于可信转发链。`geo` 支持 IPv4/IPv6 CIDR、default 和 include；不支持完整 ranges 语法。
 - 限流在 rewrite 后、访问控制前执行；`return` 提前结束的请求不会进入限流。可先用 `limit_req_dry_run on` 和 `$limit_req_status` 观察。同名且定义不变的限流区在进程内跨重载继承状态。
-- `proxy_cache_path` 仅以路径标识内存区，支持 `keys_zone`、`max_size`、`inactive`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应，每区上限 64 MiB / 4096 条，每响应 1 MiB；不提供磁盘缓存，重载清空。登录、用户数据及流式业务应显式关闭缓存。
+- `proxy_cache_path` 把响应写入该目录（见下文“磁盘缓存与过期回退”），支持 `keys_zone`、`max_size`、`inactive`、`levels`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应。登录、用户数据及流式业务应显式关闭缓存。
 - 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size`，关闭请求缓冲时不要依赖请求重放。响应缓冲设置不影响上传。
 - 使用独立 `nginxsharp.service`，不要停用 `nginx.service`。`error_log stderr notice` 配合 systemd 的 journal 输出；为 fail2ban 单独检查 `journalmatch = _SYSTEMD_UNIT=nginxsharp.service` 和实际日志格式，或单独配置文件日志。先离线核对匹配结果和被识别的 IP，禁止在代理地址被当成用户时启用封禁。核对 Xray 单元依赖、证书权限、配置重载和回滚后再计划切流。
 
@@ -323,11 +323,140 @@ stream {
 }
 ```
 
-- `stream` 默认加权轮询，`least_conn` 按权重比较活跃连接数。`down` 跳过节点，主节点不可用时选 `backup`。TCP 仅在建连失败且尚未转发数据时尝试下一节点。`listen 127.0.0.1:19000 udp;` 按报文选节点，等待一次响应，不重发。仅修改组成员并重载时，已有 TCP 连接保留，新连接使用新组。成员必须带端口，不支持动态发现。
+- `stream` 默认加权轮询，`least_conn` 按权重比较活跃连接数。`down` 跳过节点，主节点不可用时选 `backup`。TCP 仅在建连失败且尚未转发数据时尝试下一节点。`listen 127.0.0.1:19000 udp;` 按报文选节点，等待一次响应，不重发。仅修改组成员并重载时，已有 TCP 连接保留，新连接使用新组。成员必须带端口；`server name:port resolve` 需要 `resolver`，见下文“动态上游”。
 - `proxy_cache_lock` 默认关闭。开启后，同一缓存键只允许一条请求填充缓存，等待者重新检查是否可命中。等待超时（默认 5 秒）或锁容量耗尽时独立回源，不写缓存。私有响应不会共享。
-- 网关使用固定 `host:port` 或 HTTP 命名上游。每请求一条 TCP 连接，不复用或重试。请按后端实际路径设置 `SCRIPT_FILENAME` 并限制后端监听来源。`$fastcgi_script_name` 是当前 URI，不拆分 PATH_INFO。仅传递显式参数和由实际请求长度确定的 `CONTENT_LENGTH`；需要的请求头请显式映射。当前层定义参数后不继承上层参数。带请求体但长度未知时返回 411。
-- `*_read_timeout` 默认 60 秒，同时用于建连、读写超时，超时返回 504。响应完整缓冲后发送，头部最多 64 KiB，头部和正文合计最多 8 MiB。uWSGI 仅支持标准 WSGI（修饰字节均为 0），参数块最多 65535 字节，响应以 EOF 结束。分块、超限或格式错误的上游响应返回 502。
+- 网关使用固定 `host:port`、`unix:/path` 或 HTTP 命名上游。请求体先完整缓冲，失败时按 `fastcgi_next_upstream` / `uwsgi_next_upstream`（默认 `error timeout`）切换节点；已发送的非幂等请求（如 POST）只有加 `non_idempotent` 才重发。`fastcgi_keep_conn on` 且上游配置 `keepalive N` 时复用连接。请按后端实际路径设置 `SCRIPT_FILENAME` 并限制后端监听来源。`$fastcgi_script_name` 是当前 URI，不拆分 PATH_INFO。仅传递显式参数和由实际请求长度确定的 `CONTENT_LENGTH`；需要的请求头请显式映射。当前层定义参数后不继承上层参数。带请求体但长度未知时返回 411。
+- `*_connect_timeout`、`*_send_timeout`、`*_read_timeout` 默认 60 秒，超时返回 504。响应头（最多 64 KiB）校验后即流式转发正文；正文中途失败或长度不符时中断客户端连接，因为状态码已发出。应用写入 stderr 的内容记入错误日志。uWSGI 仅支持标准 WSGI（修饰字节均为 0），参数块最多 65535 字节，响应以 EOF 结束。格式错误的响应头返回 502。
 
+### 磁盘缓存与过期回退
+
+保存为 `conf/cache.conf`，用 `nginxsharp -p <prefix> -c conf/cache.conf -t` 校验：
+
+```nginx
+events {}
+http {
+    proxy_cache_path cache levels=1:2 keys_zone=assets:10m max_size=1g inactive=1h;
+    server {
+        listen 127.0.0.1:18080;
+        location /public/ {
+            proxy_cache assets;
+            proxy_cache_valid 200 10m;
+            proxy_cache_use_stale error timeout updating http_500 http_503;
+            proxy_cache_revalidate on;
+            proxy_cache_background_update on;
+            add_header X-Cache $upstream_cache_status always;
+            proxy_pass http://127.0.0.1:18081;
+        }
+    }
+}
+```
+
+- 条目以临时文件写入 `<path>/temp`，完成后原子改名；启动时后台加载索引，删除损坏文件和上次进程遗留的临时文件。`max_size` 按 LRU 淘汰，`inactive` 内未被访问的条目被删除。磁盘区单个响应最大 1 GiB，`keys_zone` 每 128 字节容纳一个键。
+- 缓存键带有策略指纹（zone、server、location 以及影响响应的 `proxy_*` 指令），配置不变时重载和重启后继续命中；修改这些指令会使旧条目自然失效并被淘汰。不要让两个进程共用同一缓存目录。
+- 过期条目保留到 `inactive`。`updating`（或响应的 `stale-while-revalidate`）让一个请求去刷新，其他请求收到 `UPDATING`；开启 `proxy_cache_background_update` 时刷新在后台进行，当前请求也直接得到旧值。`proxy_cache_revalidate on` 发送 `If-None-Match` / `If-Modified-Since`，304 刷新原条目（`REVALIDATED`）。`proxy_cache_use_stale` 列出的错误或响应的 `stale-if-error` 返回旧值（`STALE`）。响应带 `must-revalidate` 时从不返回旧值。
+- `loader_*`、`manager_*` 参数告警后忽略，`use_temp_path` 接受但总在缓存目录内写临时文件，`min_free` 拒绝加载。
+
+### TLS 会话与 cipher
+
+保存为 `conf/tls.conf`，用 `nginxsharp -p <prefix> -c conf/tls.conf -t` 校验：
+
+```nginx
+events {}
+http {
+    ssl_certificate site.crt;
+    ssl_certificate_key site.key;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    server { listen 127.0.0.1:18443 ssl; return 200 ok; }
+}
+```
+
+- 单进程下 `shared:` 与 `builtin` 都使用平台进程内会话缓存，指定的容量告警后由 TLS 提供方管理。会话寿命由平台决定：Linux OpenSSL 为 300 秒，Windows Schannel 为注册表 `ServerCacheTime`（默认 10 小时）。`ssl_session_timeout` 不短于该值时保留恢复（上例），更短时告警并关闭恢复，以免会话超期仍被接受。
+- `ssl_ciphers` 支持 OpenSSL 的别名、`!`/`-`/`+`、`A+B` 组合、`@STRENGTH` 和 `@SECLEVEL`。不认识的条目告警忽略，结果为空或只剩 PSK/SRP/匿名套件时拒绝加载。TLS 1.3 套件不受该列表影响。Windows 默认启用 CBC 和 RSA 密钥交换套件，因此上例可直接通过；更严格的列表（如 `ECDHE+AESGCM:ECDHE+CHACHA20`）需要先用 `Disable-TlsCipherSuite` 关闭 `-t` 列出的套件，Linux 上则无此要求。
+
+### 四层 TLS、Unix socket 与动态上游
+
+保存为 `conf/stream-tls.conf`，用 `nginxsharp -p <prefix> -c conf/stream-tls.conf -t` 校验：
+
+```nginx
+events {}
+http {
+    resolver 127.0.0.53 valid=30s ipv6=off;
+    resolver_timeout 5s;
+    upstream app { server app.internal:8080 resolve; keepalive 8; }
+    upstream php { server unix:/run/php/php-fpm.sock; keepalive 4; }
+    server {
+        listen 127.0.0.1:18080;
+        location /api/ { proxy_pass http://app; }
+        location /socket/ { proxy_pass http://unix:/run/app.sock:/; }
+        location ~ \.php$ {
+            fastcgi_pass php;
+            fastcgi_keep_conn on;
+            fastcgi_next_upstream error timeout http_503;
+            fastcgi_param SCRIPT_FILENAME /srv/site$fastcgi_script_name;
+        }
+    }
+}
+stream {
+    resolver 127.0.0.53;
+    upstream db { server db.internal:5432 resolve; }
+    server {
+        listen 127.0.0.1:15432 ssl;
+        ssl_certificate db.crt;
+        ssl_certificate_key db.key;
+        ssl_handshake_timeout 10s;
+        proxy_pass db;
+    }
+    server {
+        listen unix:/run/nginxsharp/redis.sock;
+        proxy_pass 10.0.0.5:6380;
+        proxy_ssl on;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate redis-ca.crt;
+        proxy_ssl_name redis.internal;
+        proxy_ssl_server_name on;
+    }
+}
+```
+
+- `resolve` 成员按 DNS TTL（或 `valid=`）重新解析；新地址加入，消失的地址移除，未变化的地址保留失败计数和活跃连接。解析失败只记录错误并保留上次地址；首次解析完成前该成员没有地址，请求按 “no live upstreams” 处理。`resolver` 可写在 `http`、`stream` 或 upstream 块内，未写时 `resolve` 拒绝加载。
+- stream 的 `listen ... ssl` 使用同一 server 的第一张证书（stream 无 `server_name`），支持 `ssl_protocols`、`ssl_ciphers`、会话指令和 `ssl_verify_client`。`proxy_ssl_verify on` 必须配合 `proxy_ssl_trusted_certificate`，并按 `proxy_ssl_name`（默认 `proxy_pass` 的主机名）校验证书；只有 `proxy_ssl_server_name on` 才发送 SNI。上游 TLS 握手失败与建连失败一样切换节点。
+- Unix socket 在 Windows 10 1803 及以上和 Linux/macOS 可用。监听前会删除同名旧文件，停止时删除。UDP 不支持 `ssl` 和 `unix:`。
+
+### gRPC 重试与 HTTP/3 开关
+
+保存为 `conf/grpc-h3.conf`，用 `nginxsharp -p <prefix> -c conf/grpc-h3.conf -t` 校验：
+
+```nginx
+events {}
+http {
+    ssl_certificate site.crt;
+    ssl_certificate_key site.key;
+    upstream greeter { server 127.0.0.1:50051; server 127.0.0.1:50052; }
+    server {
+        listen 127.0.0.1:18443 ssl;
+        listen 127.0.0.1:18443 quic;
+        http2 on;
+        quic_retry on;
+        location / {
+            grpc_pass grpc://greeter;
+            grpc_next_upstream error timeout;
+            grpc_next_upstream_tries 2;
+        }
+    }
+    server {
+        listen 127.0.0.1:18443 ssl;
+        listen 127.0.0.1:18443 quic;
+        server_name legacy.example;
+        http3 off;
+    }
+}
+```
+
+- gRPC 调用都是 POST，因此只有确定未到达上游的调用会自动切换：建连失败，或上游以 HTTP/2 REFUSED_STREAM 拒绝。其他错误或 `http_5xx` 只有加 `non_idempotent` 才重发，且请求体超过 64 KiB 后不再重放。重发可能让业务执行两次，只对幂等方法开启 `non_idempotent`。
+- `http3 off` 的 server 对 HTTP/3 请求返回 421，浏览器会改走 TCP。某个 QUIC 监听的全部 server 都关闭时，`-t` 告警且不打开该监听。
+- `quic_retry on` 让每个新 QUIC 连接先完成地址验证（多一次往返），用于抵御伪造源地址的放大攻击。它是 MsQuic 进程级设置：任一 server 开启即作用于全部 QUIC 监听，混用时 `-t` 告警；无法应用时启动或重载失败。
 ## 邮件代理（自 v0.1.3 起）
 
 `mail` 和 `http` 同属顶层，可独立或同时运行。默认站点不开放邮件端口。独立示例 `conf\mail.example.conf`：

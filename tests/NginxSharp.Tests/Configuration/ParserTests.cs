@@ -127,7 +127,7 @@ public sealed class ParserTests
 
     [TestMethod]
     [DataRow("http { auth_request /auth; }")]
-    [DataRow("http { proxy_cache_background_update on; }")]
+    [DataRow("http { proxy_cache_min_uses 2; }")]
     public void RejectsUnsupportedPoliciesInsteadOfIgnoringThem(string policy)
     {
         ConfigBlock root = ConfigLoader.ParseText(policy);

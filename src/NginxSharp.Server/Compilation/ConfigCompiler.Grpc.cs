@@ -1,6 +1,7 @@
 using NginxSharp.Configuration;
 using NginxSharp.Configuration.Syntax;
 using NginxSharp.Server.Model;
+using NginxSharp.Server.Util;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Variables;
 
@@ -72,6 +73,10 @@ public sealed partial class ConfigCompiler
             SetHeaders = headers,
             ReadTimeout = TimeSpan.FromSeconds(60),
             SendTimeout = TimeSpan.FromSeconds(60),
+            ConnectTimeout = scope.Get("grpc_connect_timeout") is { } ct ? NginxValues.ParseTime(ct) : TimeSpan.FromSeconds(60),
+            NextUpstream = ParseNextUpstream(scope.Get("grpc_next_upstream")),
+            NextUpstreamTries = scope.Get("grpc_next_upstream_tries") is { } tries ? NginxValues.ParseInt(tries) : 0,
+            NextUpstreamTimeout = scope.Get("grpc_next_upstream_timeout") is { } nt ? NginxValues.ParseTime(nt) : TimeSpan.Zero,
             LocationKind = kind,
             LocationPrefix = prefix,
         };

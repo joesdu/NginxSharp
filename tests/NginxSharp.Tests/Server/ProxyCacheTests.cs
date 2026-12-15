@@ -14,7 +14,11 @@ public sealed class ProxyCacheTests(TestContext testContext)
 {
     [TestMethod]
     [DataRow("proxy_cache unknown;")]
-    [DataRow("proxy_cache_path cache keys_zone=z:1m levels=1:2;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m levels=3;")]
+    [DataRow("proxy_cache_path cache keys_zone=z:1m min_free=1m;")]
+    [DataRow("proxy_cache_use_stale sometimes;")]
+    [DataRow("proxy_cache_use_stale off error;")]
+    [DataRow("proxy_cache_revalidate on; proxy_cache_revalidate off;")]
     [DataRow("proxy_cache_path cache keys_zone=z:1m max_size=0;")]
     [DataRow("proxy_cache_path cache keys_zone=z:1m inactive=0;")]
     [DataRow("proxy_cache_path cache keys_zone=z:1m; proxy_cache_path other keys_zone=z:1m;")]
@@ -53,14 +57,14 @@ public sealed class ProxyCacheTests(TestContext testContext)
     public void EvictsLeastRecentlyUsedAndNeverReturnsExpiredEntries()
     {
         var zone = new ProxyCacheZone(4096, 200, TimeSpan.FromMinutes(1));
-        var entry = new CachedResponse(new byte[100], [], Stopwatch.GetTimestamp(), TimeSpan.FromMinutes(1), 100);
+        var entry = new CachedResponse([], DateTime.UtcNow, TimeSpan.FromMinutes(1), 100) { Body = new byte[100], BodyLength = 100 };
         zone.Store("a", entry);
         zone.Store("b", entry);
         Assert.AreSame(entry, zone.Get("a"));
         zone.Store("c", entry);
         Assert.IsNull(zone.Get("b"));
         Assert.AreSame(entry, zone.Get("a"));
-        zone.Store("expired", entry with { Started = Stopwatch.GetTimestamp() - 120 * Stopwatch.Frequency });
+        zone.Store("expired", entry with { Created = DateTime.UtcNow.AddMinutes(-2) });
         Assert.IsNull(zone.Get("expired"));
         Assert.IsFalse(zone.Reserve(201));
     }

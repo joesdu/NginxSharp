@@ -134,21 +134,48 @@ public sealed class ComplexValue
             return single.Getter(ctx) ?? "";
         }
 
-        var sb = new StringBuilder();
+        Span<char> initial = stackalloc char[256];
+        var output = new ValueAccumulator(initial);
         foreach (ValuePart part in _parts)
         {
-            switch (part)
+            output.Append(part switch
             {
-                case LiteralPart l:
-                    _ = sb.Append(l.Text);
-                    break;
-                case VariablePart v:
-                    _ = sb.Append(v.Getter(ctx));
-                    break;
-            }
+                LiteralPart literal => literal.Text,
+                VariablePart variable => variable.Getter(ctx) ?? "",
+                _ => "",
+            });
         }
 
-        return sb.ToString();
+        return output.ToString();
+    }
+
+    private ref struct ValueAccumulator(Span<char> initial)
+    {
+        private Span<char> _buffer = initial;
+        private StringBuilder? _overflow;
+        private int _length;
+
+        public void Append(string value)
+        {
+            if (_overflow is not null)
+            {
+                _ = _overflow.Append(value);
+                return;
+            }
+
+            if (value.Length <= _buffer.Length - _length)
+            {
+                value.AsSpan().CopyTo(_buffer[_length..]);
+                _length += value.Length;
+                return;
+            }
+
+            _overflow = new StringBuilder(_length + value.Length);
+            _ = _overflow.Append(_buffer[.._length]);
+            _ = _overflow.Append(value);
+        }
+
+        public override string ToString() => _overflow?.ToString() ?? new string(_buffer[.._length]);
     }
 
     /// <summary>Evaluates with a per-variable transform; <paramref name="escape"/> receives <see langword="null"/> for unset variables.</summary>

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Http;
@@ -34,20 +35,135 @@ public static class GrpcHandler
 
         ctx.ProxyHost = target.ProxyHost;
         ctx.ProxyPort = target.ProxyPort;
-        UpstreamPeer? peer = target.Upstream.Select(ctx, new HashSet<UpstreamPeer>());
-        if (peer is null)
+        string path = BuildUpstreamUri(ctx, settings, target);
+        var body = new ReplayableBody(ctx.Request.Body, settings.RetryBufferSize);
+        HashSet<UpstreamPeer> tried = [];
+        List<string> addrs = [];
+        List<string> statuses = [];
+        long started = Stopwatch.GetTimestamp();
+        HttpRequestMessage? request = null;
+        CancellationTokenSource? attempt = null;
+        UpstreamPeer peer;
+        HttpResponseMessage upstream;
+        try
         {
-            return new Finish(StatusCodes.Status502BadGateway);
+            while (true)
+            {
+                if (target.Upstream.Select(ctx, tried) is not { } next)
+                {
+                    ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"no live upstreams while connecting to upstream, upstream: \"grpc://{target.Upstream.Name}{path}\"", ctx);
+                    addrs.Add(target.Upstream.Name);
+                    statuses.Add("502");
+                    SetVariables(ctx, addrs, statuses);
+                    return new Finish(StatusCodes.Status502BadGateway);
+                }
+
+                peer = next;
+                _ = tried.Add(peer);
+                addrs.Add(peer.Name);
+                request?.Dispose();
+                request = BuildRequest(ctx, settings, target, peer, path, body.Open());
+                attempt?.Dispose();
+                attempt = CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
+                attempt.CancelAfter(settings.ReadTimeout);
+                try
+                {
+                    upstream = await ctx.Config.Clients.Get(target.Scheme == "https").SendAsync(request, attempt.Token);
+                }
+                catch (OperationCanceledException) when (ctx.Aborted)
+                {
+                    peer.Release(false);
+                    ctx.Status = 499;
+                    SetVariables(ctx, addrs, statuses);
+                    return Handled.Instance;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+                {
+                    peer.Release(true);
+                    bool timeout = ex is OperationCanceledException || ex.GetBaseException() is TimeoutException;
+                    statuses.Add(timeout ? "504" : "502");
+                    ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"grpc upstream request failed ({ex.GetBaseException().Message}), upstream: \"grpc://{peer.Name}{path}\"", ctx);
+                    if (CanRetry(ctx, settings, timeout ? NextUpstreamConditions.Timeout : NextUpstreamConditions.Error, Unprocessed(ex), body, tried.Count, started))
+                    {
+                        continue;
+                    }
+
+                    SetVariables(ctx, addrs, statuses);
+                    return new Finish(timeout ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway);
+                }
+
+                int status = (int)upstream.StatusCode;
+                statuses.Add(status.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                NextUpstreamConditions condition = status switch
+                {
+                    500 => NextUpstreamConditions.Http500,
+                    502 => NextUpstreamConditions.Http502,
+                    503 => NextUpstreamConditions.Http503,
+                    504 => NextUpstreamConditions.Http504,
+                    403 => NextUpstreamConditions.Http403,
+                    404 => NextUpstreamConditions.Http404,
+                    429 => NextUpstreamConditions.Http429,
+                    _ => NextUpstreamConditions.Off,
+                };
+                if (condition != NextUpstreamConditions.Off && CanRetry(ctx, settings, condition, unprocessed: false, body, tried.Count, started))
+                {
+                    upstream.Dispose();
+                    peer.Release(status is 500 or 502 or 503 or 504 or 429);
+                    continue;
+                }
+
+                break;
+            }
+
+            SetVariables(ctx, addrs, statuses);
+            return await SendResponseAsync(ctx, upstream, peer, attempt.Token);
+        }
+        finally
+        {
+            request?.Dispose();
+            attempt?.Dispose();
+        }
+    }
+
+    private static void SetVariables(RequestContext ctx, List<string> addrs, List<string> statuses)
+    {
+        ctx.UpstreamAddr = string.Join(", ", addrs);
+        ctx.UpstreamStatus = string.Join(", ", statuses);
+    }
+
+    /// <summary>
+    /// gRPC calls are POST requests, so a call that may have reached the server is repeated only with
+    /// <c>non_idempotent</c>. A connection that was never established and a stream the server refused (HTTP/2
+    /// REFUSED_STREAM, RFC 9113 section 8.7) did not reach it. The body must also still be replayable.
+    /// </summary>
+    private static bool CanRetry(RequestContext ctx, GrpcSettings settings, NextUpstreamConditions condition, bool unprocessed, ReplayableBody body, int tries, long started) =>
+        settings.NextUpstream.HasFlag(condition) && !ctx.Aborted && body.Replayable &&
+        (settings.NextUpstreamTries == 0 || tries < settings.NextUpstreamTries) &&
+        (settings.NextUpstreamTimeout <= TimeSpan.Zero || Stopwatch.GetElapsedTime(started) < settings.NextUpstreamTimeout) &&
+        (unprocessed || settings.NextUpstream.HasFlag(NextUpstreamConditions.NonIdempotent));
+
+    private static bool Unprocessed(Exception ex)
+    {
+        for (Exception? inner = ex; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } or HttpProtocolException { ErrorCode: 0x7 })
+            {
+                return true;
+            }
         }
 
-        string path = BuildUpstreamUri(ctx, settings, target);
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri($"{target.Scheme}://{peer.Address}{path}"))
+        return false;
+    }
+
+    private static HttpRequestMessage BuildRequest(RequestContext ctx, GrpcSettings settings, ProxyTarget target, UpstreamPeer peer, string path, Stream body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, new Uri($"{target.Scheme}://{peer.Address}{path}"))
         {
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
-        request.Options.Set(UpstreamClients.ConnectTimeoutKey, TimeSpan.FromSeconds(60));
-        request.Content = new NonDisposingStreamContent(ctx.Request.Body, ctx.Request.ContentLength);
+        request.Options.Set(UpstreamClients.ConnectTimeoutKey, settings.ConnectTimeout);
+        request.Content = new NonDisposingStreamContent(body, ctx.Request.ContentLength);
 
         var overridden = new HashSet<string>(settings.SetHeaders.Select(h => h.Name), StringComparer.OrdinalIgnoreCase);
         foreach ((string? name, Microsoft.Extensions.Primitives.StringValues values) in ctx.Request.Headers)
@@ -78,26 +194,12 @@ public static class GrpcHandler
             }
         }
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
-        cts.CancelAfter(settings.ReadTimeout);
-        HttpResponseMessage upstream;
-        try
-        {
-            upstream = await ctx.Config.Clients.Get(target.Scheme == "https").SendAsync(request, cts.Token);
-        }
-        catch (OperationCanceledException) when (ctx.Aborted)
-        {
-            peer.Release(false);
-            ctx.Status = 499;
-            return Handled.Instance;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
-        {
-            peer.Release(true);
-            ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"grpc upstream request failed: {ex.Message}", ctx);
-            return new Finish(StatusCodes.Status502BadGateway);
-        }
+        return request;
+    }
 
+    private static async Task<PhaseResult> SendResponseAsync(RequestContext ctx, HttpResponseMessage upstream, UpstreamPeer peer, CancellationToken token)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             using (upstream)

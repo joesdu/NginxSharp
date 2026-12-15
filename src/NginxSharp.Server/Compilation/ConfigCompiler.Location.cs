@@ -174,7 +174,7 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             Proxy = ParseProxy(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
             Grpc = ParseGrpc(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
             Cgi = ParseCgi(scope, own, ifParent),
-            ProxyCache = ParseProxyCache(scope),
+            ProxyCache = ParseProxyCache(scope, $"{string.Join(' ', server.Names)}|{string.Join(' ', server.Listens.Select(l => l.Key))}|{kind}|{pattern}"),
             ServerTokens = scope.String("server_tokens") ?? "on",
             Etag = scope.Flag("etag", true),
             IfModifiedSince = scope.String("if_modified_since") switch

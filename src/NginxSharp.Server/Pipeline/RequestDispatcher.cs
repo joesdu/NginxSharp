@@ -77,6 +77,13 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             (ServerConfig? server, System.Text.RegularExpressions.Match? match, Util.PcreRegex? regex) = group.Find(ctx.RequestHost);
             ctx.Server = server;
             ctx.Location = server.DefaultLocation;
+            if (!server.Http3 && HttpProtocol.IsHttp3(http.Request.Protocol))
+            {
+                // "http3 off": this server does not answer over QUIC; the client retries on TCP.
+                http.Response.StatusCode = StatusCodes.Status421MisdirectedRequest;
+                return;
+            }
+
             if (!ClientCertificateAllowed(http, server))
             {
                 await SafeSpecialAsync(ctx, 495);
