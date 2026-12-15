@@ -5,7 +5,7 @@ using NginxSharp.Server.Variables;
 namespace NginxSharp.Server.Modules.Proxy;
 
 internal sealed record ProxyCacheSettings(ProxyCacheZone Zone, TimeSpan Valid, ComplexValue? Key,
-    ComplexValue[] Bypass, ComplexValue[] NoCache)
+    ComplexValue[] Bypass, ComplexValue[] NoCache, bool CacheLock, TimeSpan LockTimeout)
 {
     public string Partition { get; } = Guid.NewGuid().ToString("N");
 }
@@ -24,6 +24,76 @@ internal sealed class ProxyCacheZone(long keysSize, long maxSize, TimeSpan inact
     private readonly long _countLimit = Math.Clamp(keysSize / 256, 1, 4096);
     private long _size;
     private long _pending;
+
+    private readonly Dictionary<string, (SemaphoreSlim Semaphore, int Users)> _fills = [with(StringComparer.Ordinal)];
+    private int _fillUsers;
+
+    public async ValueTask<bool> TryLockAsync(string key, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SemaphoreSlim semaphore;
+        lock (_gate)
+        {
+            // Bound both distinct keys and requests queued behind a hot key.
+            if (_fillUsers >= 4096)
+            {
+                return false;
+            }
+
+            if (!_fills.TryGetValue(key, out var fill))
+            {
+                if (_fills.Count >= _countLimit)
+                {
+                    return false;
+                }
+
+                fill = (new SemaphoreSlim(1, 1), 0);
+            }
+
+            semaphore = fill.Semaphore;
+            _fills[key] = (semaphore, fill.Users + 1);
+            _fillUsers++;
+        }
+
+        bool acquired = false;
+        try
+        {
+            acquired = await semaphore.WaitAsync(timeout, cancellationToken);
+            return acquired;
+        }
+        finally
+        {
+            if (!acquired)
+            {
+                DropReference(key, release: false);
+            }
+        }
+    }
+
+    public void Unlock(string key) => DropReference(key, release: true);
+
+    private void DropReference(string key, bool release)
+    {
+        lock (_gate)
+        {
+            (SemaphoreSlim semaphore, int users) = _fills[key];
+            if (release)
+            {
+                _ = semaphore.Release();
+            }
+
+            _fillUsers--;
+            if (users == 1)
+            {
+                _ = _fills.Remove(key);
+                semaphore.Dispose();
+            }
+            else
+            {
+                _fills[key] = (semaphore, users - 1);
+            }
+        }
+    }
 
     public bool Reserve(long size)
     {

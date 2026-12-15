@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
 using NginxSharp.Server.Model;
+using NginxSharp.Server.Upstreams;
 
 namespace NginxSharp.Server.Hosting;
 
@@ -20,14 +21,16 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
     {
         try
         {
-            foreach (StreamServerConfig server in config.Servers)
+            // Unchanged listeners keep their index on reload. Resolve the group per new session.
+            for (int index = 0; index < config.Servers.Count; index++)
             {
+                StreamServerConfig server = config.Servers[index];
                 if (server.Listen.Protocol == StreamProtocol.Tcp)
                 {
                     var listener = new TcpListener(server.Listen.Address ?? IPAddress.Any, server.Listen.Port);
                     listener.Start();
                     _tcpListeners.Add(listener);
-                    _loops.Add(AcceptTcpAsync(listener, server, _stop.Token));
+                    _loops.Add(AcceptTcpAsync(listener, index, _stop.Token));
                 }
                 else
                 {
@@ -35,7 +38,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
                     socket.Bind(new IPEndPoint(server.Listen.Address ?? IPAddress.Any, server.Listen.Port));
                     var listener = new UdpClient { Client = socket };
                     _udpListeners.Add(listener);
-                    _loops.Add(ServeUdpAsync(listener, server, _stop.Token));
+                    _loops.Add(ServeUdpAsync(listener, index, _stop.Token));
                 }
             }
         }
@@ -46,7 +49,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         }
     }
 
-    private async Task AcceptTcpAsync(TcpListener listener, StreamServerConfig configured, CancellationToken token)
+    private async Task AcceptTcpAsync(TcpListener listener, int index, CancellationToken token)
     {
         try
         {
@@ -59,7 +62,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
                     continue;
                 }
 
-                Task session = ProxyTcpAsync(client, configured.ProxyPass, token);
+                Task session = ProxyTcpAsync(client, current().Stream!.Servers[index].ProxyPass, token);
                 lock (_sessions) _sessions.Add(session);
                 _ = ForgetAsync(session);
             }
@@ -75,13 +78,41 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         {
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                connectCts.CancelAfter(current().Stream!.ConnectTimeout);
-                using TcpClient upstream = new();
-                await upstream.ConnectAsync(target.Host, target.Port, connectCts.Token);
-                await using NetworkStream downstream = client.GetStream();
-                await using NetworkStream upstreamStream = upstream.GetStream();
-                await ProxyBidirectionalAsync(downstream, upstreamStream, token);
+                HashSet<UpstreamPeer> tried = [];
+                while (!token.IsCancellationRequested)
+                {
+                    UpstreamPeer? peer = target.Upstream?.SelectStream(tried);
+                    if (target.Upstream is not null && peer is null)
+                    {
+                        current().ErrorLog.Log(DiagnosticLevel.Warn, $"no live upstreams in {target}");
+                        return;
+                    }
+
+                    bool connected = false;
+                    try
+                    {
+                        using TcpClient upstream = new();
+                        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(token))
+                        {
+                            connect.CancelAfter(current().Stream!.ConnectTimeout);
+                            await upstream.ConnectAsync(peer?.Host ?? target.Host, peer?.Port ?? target.Port, connect.Token);
+                        }
+
+                        connected = true;
+                        await ProxyBidirectionalAsync(client.GetStream(), upstream.GetStream(), token);
+                        return;
+                    }
+                    catch (Exception ex) when (!connected && peer is not null && !token.IsCancellationRequested &&
+                        ex is SocketException or OperationCanceledException)
+                    {
+                        // Only retry before either direction could have transferred data.
+                        tried.Add(peer);
+                    }
+                    finally
+                    {
+                        peer?.Release(!connected && !token.IsCancellationRequested);
+                    }
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -128,7 +159,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         }
     }
 
-    private async Task ServeUdpAsync(UdpClient listener, StreamServerConfig configured, CancellationToken token)
+    private async Task ServeUdpAsync(UdpClient listener, int index, CancellationToken token)
     {
         try
         {
@@ -136,7 +167,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
             {
                 UdpReceiveResult packet = await listener.ReceiveAsync(token);
                 if (!_slots.Wait(0, CancellationToken.None)) continue;
-                Task session = ProxyUdpAsync(listener, packet, configured.ProxyPass, token);
+                Task session = ProxyUdpAsync(listener, packet, current().Stream!.Servers[index].ProxyPass, token);
                 lock (_sessions) _sessions.Add(session);
                 _ = ForgetAsync(session);
             }
@@ -148,14 +179,26 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
 
     private async Task ProxyUdpAsync(UdpClient listener, UdpReceiveResult packet, StreamProxyTarget target, CancellationToken token)
     {
-        using var client = new UdpClient(packet.RemoteEndPoint.AddressFamily);
+        UpstreamPeer? peer = target.Upstream?.SelectStream();
+        bool received = false;
         try
         {
+            if (target.Upstream is not null && peer is null)
+            {
+                return;
+            }
+
+            string host = peer?.Host ?? target.Host;
+            int port = peer?.Port ?? target.Port;
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
             connectCts.CancelAfter(current().Stream!.ConnectTimeout);
-            client.Connect(target.Host, target.Port);
-            await client.SendAsync(packet.Buffer, token);
+            IPAddress address = IPAddress.TryParse(host, out IPAddress? ip) ? ip :
+                (await Dns.GetHostAddressesAsync(host, connectCts.Token)).First();
+            using var client = new UdpClient(address.AddressFamily);
+            client.Connect(address, port);
+            await client.SendAsync(packet.Buffer, connectCts.Token);
             UdpReceiveResult response = await client.ReceiveAsync(connectCts.Token);
+            received = true;
             await listener.SendAsync(response.Buffer, response.Buffer.Length, packet.RemoteEndPoint);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -167,6 +210,7 @@ internal sealed class StreamProxyHost(Func<RuntimeConfig> current)
         }
         finally
         {
+            peer?.Release(!received && !token.IsCancellationRequested);
             _slots.Release();
         }
     }

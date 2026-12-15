@@ -110,6 +110,7 @@ public sealed class ParserTests
     [DataRow("http { server { location / { grpc_pass; } } }", "invalid number of arguments in \"grpc_pass\" directive")]
     [DataRow("http { server { location / { grpc_set_header x; } } }", "invalid number of arguments in \"grpc_set_header\" directive")]
     [DataRow("http { fastcgi_pass 127.0.0.1:9000; }", "\"fastcgi_pass\" directive is not allowed here")]
+    [DataRow("http { server { location / { fastcgi_pass 127.0.0.1:9000; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; } } }", null)]
     [DataRow("http { server { location / { fastcgi_param X value bad; } } }", null)]
     public void ValidatesDirectives(string text, string? message)
     {

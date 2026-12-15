@@ -1,4 +1,5 @@
 using System.Net;
+using NginxSharp.Server.Upstreams;
 
 namespace NginxSharp.Server.Model;
 
@@ -19,7 +20,9 @@ public sealed record StreamListenOptions(IPAddress? Address, int Port, StreamPro
 
 public sealed record StreamProxyTarget(string Host, int Port)
 {
-    public override string ToString() => $"{Host}:{Port}";
+    internal UpstreamGroup? Upstream { get; init; }
+
+    public override string ToString() => Upstream is null ? $"{Host}:{Port}" : Upstream.Name;
 }
 
 public sealed record StreamServerConfig(StreamListenOptions Listen, StreamProxyTarget ProxyPass);

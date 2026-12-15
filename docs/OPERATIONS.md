@@ -244,7 +244,7 @@ http {
 
 - 只有可信代理能接触 PROXY 监听端口。v1/v2 头在 TLS 前读取；若 Xray 已终止 TLS，不要重复配置 `ssl`。普通 HTTP 客户端不能直接探测这个端口。核对 Xray 实际传来的地址是边缘节点还是用户。`$realip_remote_addr` 是连接对端，`$proxy_protocol_addr` 是代理声明的地址，`$remote_addr` 是信任规则处理后的地址。
 - 上例按 PROXY 声明地址限流。若该地址是 CDN 节点，不能据此区分用户。仅在独立核验 CDN 来源、可信上游确保覆盖客户端头后，才可改用 `real_ip_header CF-Connecting-IP`。`real_ip_recursive on` 适用于可信转发链。`geo` 支持 IPv4/IPv6 CIDR、default 和 include；不支持完整 ranges 语法。
-- 限流在 rewrite 后、访问控制前执行；`return` 提前结束的请求不会进入限流。可先用 `limit_req_dry_run on` 和 `$limit_req_status` 观察。区域为进程内状态，不跨重载共享。
+- 限流在 rewrite 后、访问控制前执行；`return` 提前结束的请求不会进入限流。可先用 `limit_req_dry_run on` 和 `$limit_req_status` 观察。同名且定义不变的限流区在进程内跨重载继承状态。
 - `proxy_cache_path` 仅以路径标识内存区，支持 `keys_zone`、`max_size`、`inactive`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应，每区上限 64 MiB / 4096 条，每响应 1 MiB；不提供磁盘缓存，重载清空。登录、用户数据及流式业务应显式关闭缓存。
 - 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size`，关闭请求缓冲时不要依赖请求重放。响应缓冲设置不影响上传。
 - 使用独立 `nginxsharp.service`，不要停用 `nginx.service`。`error_log stderr notice` 配合 systemd 的 journal 输出；为 fail2ban 单独检查 `journalmatch = _SYSTEMD_UNIT=nginxsharp.service` 和实际日志格式，或单独配置文件日志。先离线核对匹配结果和被识别的 IP，禁止在代理地址被当成用户时启用封禁。核对 Xray 单元依赖、证书权限、配置重载和回滚后再计划切流。
@@ -269,6 +269,64 @@ http {
 - `http`、`server`、`location` 中最近一层的 `proxy_buffers 数量 大小`（数量至少 2，取乘积）或 `proxy_buffer_size 大小` 设置响应体内存阈值；同层优先使用前者。默认和上限均为 64 KiB，不控制响应头大小。
 - 超过阈值时，整个响应前缀移入临时文件。`proxy_max_temp_file_size` 限制此前缀，默认和上限均为 1 MiB；设为 `0` 时只缓冲到内存阈值，不写临时文件。达到上限后先发出已缓冲的字节，再流式转发剩余内容，不截断响应。`proxy_buffering off`、SSE 和 `X-Accel-Buffering: no` 直接流式转发。
 - `proxy_temp_path` 默认为系统临时目录；相对路径按 prefix 解析，不支持变量及目录层级参数。首次落盘才创建目录，`-t` 不检查写权限。请使用非站点目录并限制访问；无法落盘且尚未发送响应头时返回 502。临时文件在前缀转发结束或失败时删除，不能作为缓存复用。
+
+### 命名上游、缓存锁和应用网关
+
+将下例保存为 `conf/upstreams.conf`，用 `nginxsharp -p <prefix> -c conf/upstreams.conf -t` 校验。`http` 和 `stream` 的组名互相独立。HTTP 代理写 `proxy_pass http://backend;`，四层代理和应用网关直接写组名。
+
+```nginx
+events {}
+http {
+    upstream backend { server 127.0.0.1:18081; server 127.0.0.1:18082; }
+    upstream php_fpm { server 127.0.0.1:9000; }
+    upstream python_app { server 127.0.0.1:3031; }
+    proxy_cache_path cache keys_zone=assets:1m;
+    server {
+        listen 127.0.0.1:18080;
+        location /public/ {
+            proxy_cache assets;
+            proxy_cache_valid 200 1m;
+            proxy_cache_lock on;
+            proxy_cache_lock_timeout 5s;
+            proxy_pass http://backend;
+        }
+        location = /index.php {
+            fastcgi_param SCRIPT_FILENAME /srv/site/index.php;
+            fastcgi_param SCRIPT_NAME $fastcgi_script_name;
+            fastcgi_param QUERY_STRING $query_string;
+            fastcgi_param REQUEST_METHOD $request_method;
+            fastcgi_param CONTENT_TYPE $content_type if_not_empty;
+            fastcgi_pass php_fpm;
+            fastcgi_read_timeout 60s;
+        }
+        location / {
+            uwsgi_param REQUEST_METHOD $request_method;
+            uwsgi_param PATH_INFO $uri;
+            uwsgi_param QUERY_STRING $query_string;
+            uwsgi_param SERVER_NAME $host;
+            uwsgi_param SERVER_PORT $server_port;
+            uwsgi_param SERVER_PROTOCOL $server_protocol;
+            uwsgi_param CONTENT_TYPE $content_type if_not_empty;
+            uwsgi_pass python_app;
+            uwsgi_read_timeout 60s;
+        }
+    }
+}
+stream {
+    upstream backend {
+        least_conn;
+        server 127.0.0.1:19001 weight=2 max_fails=2 fail_timeout=10s;
+        server 127.0.0.1:19002;
+        server 127.0.0.1:19003 backup;
+    }
+    server { listen 127.0.0.1:19000; proxy_pass backend; }
+}
+```
+
+- `stream` 默认加权轮询，`least_conn` 按权重比较活跃连接数。`down` 跳过节点，主节点不可用时选 `backup`。TCP 仅在建连失败且尚未转发数据时尝试下一节点。`listen 127.0.0.1:19000 udp;` 按报文选节点，等待一次响应，不重发。仅修改组成员并重载时，已有 TCP 连接保留，新连接使用新组。成员必须带端口，不支持动态发现。
+- `proxy_cache_lock` 默认关闭。开启后，同一缓存键只允许一条请求填充缓存，等待者重新检查是否可命中。等待超时（默认 5 秒）或锁容量耗尽时独立回源，不写缓存。私有响应不会共享。
+- 网关使用固定 `host:port` 或 HTTP 命名上游。每请求一条 TCP 连接，不复用或重试。请按后端实际路径设置 `SCRIPT_FILENAME` 并限制后端监听来源。`$fastcgi_script_name` 是当前 URI，不拆分 PATH_INFO。仅传递显式参数和由实际请求长度确定的 `CONTENT_LENGTH`；需要的请求头请显式映射。当前层定义参数后不继承上层参数。带请求体但长度未知时返回 411。
+- `*_read_timeout` 默认 60 秒，同时用于建连、读写超时，超时返回 504。响应完整缓冲后发送，头部最多 64 KiB，头部和正文合计最多 8 MiB。uWSGI 仅支持标准 WSGI（修饰字节均为 0），参数块最多 65535 字节，响应以 EOF 结束。分块、超限或格式错误的上游响应返回 502。
 
 ## 邮件代理（自 v0.1.3 起）
 

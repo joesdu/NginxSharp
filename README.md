@@ -20,7 +20,7 @@ NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法�
 - TLS/SNI、HTTP/2、多监听、热重载、mTLS、`limit_conn`/`limit_rate`、`stub_status`、stream TCP/UDP、日志和命名管道控制通道
 - 单元测试与真实 Kestrel 集成测试
 
-未知指令和不支持的关键策略（如 `auth_request`、`stream`、FastCGI 和部分缓存策略）会使配置检查失败。其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。
+`http` 和 `stream` 各自支持命名 `upstream` 组。FastCGI、uWSGI 和四层代理仅支持部分功能。未知指令和不支持的关键策略（如 `auth_request`、`scgi_pass` 和部分缓存策略）会使配置检查失败；其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。
 
 ## 快速开始
 

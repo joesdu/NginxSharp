@@ -7,6 +7,7 @@ using NginxSharp.Server.Modules;
 using NginxSharp.Server.Modules.Access;
 using NginxSharp.Server.Modules.Proxy;
 using NginxSharp.Server.Modules.Grpc;
+using NginxSharp.Server.Modules.Cgi;
 using NginxSharp.Server.Modules.Rewrite;
 using NginxSharp.Server.Modules.StaticFiles;
 using NginxSharp.Server.Routing;
@@ -339,6 +340,11 @@ public sealed class RequestDispatcher(ConfigHolder holder)
         if (ctx.Location.Grpc is { } grpc)
         {
             return await GrpcHandler.HandleAsync(ctx, grpc);
+        }
+
+        if (ctx.Location.Cgi is { } cgi)
+        {
+            return await CgiHandler.HandleAsync(ctx, cgi);
         }
 
         return ctx.Location.Proxy is { } proxy

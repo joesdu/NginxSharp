@@ -60,11 +60,13 @@ public sealed partial class ConfigCompiler
             ? bytes : throw ConfigException.InvalidValue(d, value);
     }
 
-    private static TimeSpan CacheTime(Directive d, string value)
+    private static TimeSpan CacheTime(Directive d, string value, bool lockTimeout = false)
     {
         try
         {
-            if (NginxValues.TryParseTime(value, out TimeSpan time) && time > TimeSpan.Zero && time <= TimeSpan.FromDays(365))
+            if (NginxValues.TryParseTime(value, out TimeSpan time) && (lockTimeout
+                ? time.TotalMilliseconds is >= 0 and <= int.MaxValue
+                : time > TimeSpan.Zero && time <= TimeSpan.FromDays(365)))
             {
                 return time;
             }
@@ -79,7 +81,7 @@ public sealed partial class ConfigCompiler
 
     private ProxyCacheSettings? ParseProxyCache(Scope scope)
     {
-        foreach (string name in (string[])["proxy_cache", "proxy_cache_valid", "proxy_cache_key"])
+        foreach (string name in (string[])["proxy_cache", "proxy_cache_valid", "proxy_cache_key", "proxy_cache_lock", "proxy_cache_lock_timeout"])
         {
             if (scope.Block.All(name).Skip(1).FirstOrDefault() is { } duplicate)
             {
@@ -119,13 +121,16 @@ public sealed partial class ConfigCompiler
         ComplexValue? key = scope.Get("proxy_cache_key") is { } k ? Expression(k, k.Args[0]) : null;
         ComplexValue[] bypass = Conditions("proxy_cache_bypass");
         ComplexValue[] noCache = Conditions("proxy_no_cache");
+        bool cacheLock = scope.Flag("proxy_cache_lock", false);
+        TimeSpan lockTimeout = scope.Get("proxy_cache_lock_timeout") is { } timeout
+            ? CacheTime(timeout, timeout.Args[0], lockTimeout: true) : TimeSpan.FromSeconds(5);
         if (scope.Get("proxy_cache") is not { } cache || cache.Args[0] == "off")
         {
             return null;
         }
 
         return _proxyCaches.TryGetValue(cache.Args[0], out ProxyCacheZone? zone)
-            ? new ProxyCacheSettings(zone, ttl, key, bypass, noCache)
+            ? new ProxyCacheSettings(zone, ttl, key, bypass, noCache, cacheLock, lockTimeout)
             : throw new ConfigException($"\"proxy_cache\" zone \"{cache.Args[0]}\" is unknown", cache);
     }
 }
