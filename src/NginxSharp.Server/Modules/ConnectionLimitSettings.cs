@@ -119,7 +119,7 @@ internal sealed class ConnectionLimitSettings(ConnectionRule[] rules, int status
             }
 
             ctx.LimitConnStatus = "PASSED";
-            ctx.ConnectionLease = new ConnectionLease(rules.Select((rule, i) => (rule.Zone, Key: keys[i])).Where(x => x.Key.Length > 0).ToArray());
+            ctx.ConnectionLease = new ConnectionLease([.. rules.Select((rule, i) => (rule.Zone, Key: keys[i])).Where(x => x.Key.Length > 0)]);
             return true;
         }
         finally

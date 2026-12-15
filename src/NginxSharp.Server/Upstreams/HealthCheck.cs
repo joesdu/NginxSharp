@@ -46,7 +46,7 @@ internal sealed class HealthCheckRunner : IAsyncDisposable
 
             if (peer.SetHealth(healthy))
             {
-                _log($"health check {(healthy ? "passed" : "failed")} for upstream {group.Name} peer {peer.Address}");
+                _log($"health check {(healthy ? "passed" : "failed")} for upstream {group.Name} peer {peer.Name}");
             }
 
             await Task.Delay(check.Interval, token);

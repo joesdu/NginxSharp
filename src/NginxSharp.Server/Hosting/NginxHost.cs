@@ -98,6 +98,14 @@ public sealed class NginxHost : IAsyncDisposable
             }
 
             List<Binding> bindings = ComputeBindings(next);
+            if (ApplyQuicRetry(next, bindings) is { } quicError)
+            {
+                next.ErrorLog.Log(DiagnosticLevel.Emerg, $"{quicError}, keeping the previous configuration");
+                _ = ApplyQuicRetry(old, _bindings);
+                await next.DisposeAsync();
+                return quicError;
+            }
+
             if (bindings.SequenceEqual(_bindings) &&
                 old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)) &&
                 StreamEquivalent(old.Stream, next.Stream))
@@ -151,6 +159,14 @@ public sealed class NginxHost : IAsyncDisposable
         if (config.Http?.Upstreams.Values.Any(g => g.HealthCheck is not null) == true)
         {
             config.HealthChecks = new Upstreams.HealthCheckRunner(config.Http.Upstreams, message => config.ErrorLog.Log(DiagnosticLevel.Notice, message));
+        }
+
+        IEnumerable<Upstreams.UpstreamGroup> groups = (config.Http?.Upstreams.Values ?? [])
+            .Concat(config.Stream?.Servers.Select(s => s.ProxyPass.Upstream).OfType<Upstreams.UpstreamGroup>() ?? []);
+        var refresher = new Upstreams.DnsRefresher(groups, (message, failed) => config.ErrorLog.Log(failed ? DiagnosticLevel.Error : DiagnosticLevel.Notice, message));
+        if (!refresher.IsEmpty)
+        {
+            config.DnsRefresher = refresher;
         }
     }
 
@@ -216,7 +232,7 @@ public sealed class NginxHost : IAsyncDisposable
             });
         }
 
-        foreach (IGrouping<(int Port, bool Http3), ListenGroup>? byPort in groups.Where(g => g.Listen.UnixPath is null).GroupBy(g => (g.Listen.Port, g.Listen.Http3)).OrderBy(g => g.Key))
+        foreach (IGrouping<(int Port, bool Http3), ListenGroup>? byPort in groups.Where(g => g.Listen.UnixPath is null && (!g.Listen.Http3 || g.Servers.Any(s => s.Http3))).GroupBy(g => (g.Listen.Port, g.Listen.Http3)).OrderBy(g => g.Key))
         {
             var list = byPort.ToList();
             ListenGroup? v6Any = list.FirstOrDefault(g => g.Listen.Address?.Equals(IPAddress.IPv6Any) == true);
@@ -248,6 +264,22 @@ public sealed class NginxHost : IAsyncDisposable
         return result;
     }
 
+    /// <summary>
+    /// Applies <c>quic_retry</c> to MsQuic before QUIC listeners accept connections. The setting is process-wide, so
+    /// it is on when any server serving HTTP/3 asks for it. Returns an error when it was asked for and cannot be applied.
+    /// </summary>
+    private static string? ApplyQuicRetry(RuntimeConfig config, IReadOnlyList<Binding> bindings)
+    {
+        if (!bindings.Any(b => b.Http3) || !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        {
+            return null;
+        }
+
+        bool retry = config.Http?.Servers.Any(s => s.QuicRetry && s.Http3 && s.Listens.Any(l => l.Http3)) == true;
+        string? error = Util.MsQuicSettings.SetRetry(retry);
+        return retry && error is not null ? $"\"quic_retry\" cannot be applied: {error}" : null;
+    }
+
     private static SslProtocols Protocols(Routing.ListenGroup g) => g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
 
     private static bool NeedsClientCertificate(Routing.ListenGroup g) => g.Listen.Ssl && g.Servers.Any(s => s.Tls is { ClientCertificate: not ClientCertificatePolicy.Off });
@@ -268,6 +300,11 @@ public sealed class NginxHost : IAsyncDisposable
                 StreamProxyHost host = new(() => Current);
                 host.Start(stream);
                 config.StreamHost = host;
+            }
+
+            if (ApplyQuicRetry(config, bindings) is { } quicError)
+            {
+                throw new InvalidOperationException(quicError);
             }
 
             if (bindings.Count > 0 || _mail is null)

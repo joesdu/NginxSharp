@@ -202,7 +202,7 @@ public sealed partial class ConfigCompiler
                 throw new ConfigException($"duplicate upstream \"{u.Args[0]}\"", u);
             }
 
-            upstreams[u.Args[0]] = CompileUpstream(u);
+            upstreams[u.Args[0]] = CompileUpstream(u, resolver: block.Last("resolver"), resolverTimeout: block.Last("resolver_timeout"));
         }
 
         _upstreams = new UpstreamResolver(upstreams);
@@ -213,13 +213,26 @@ public sealed partial class ConfigCompiler
             servers.Add(CompileServer(s, scope, servers.Count));
         }
 
+        List<ListenGroup> groups = BuildListenGroups(servers);
+        foreach (ListenGroup group in groups.Where(g => g.Listen.Http3 && g.Servers.All(s => !s.Http3)))
+        {
+            Warn($"HTTP/3 is disabled in every server listening on {group.Listen.Key}; the QUIC listener is not opened", block.All("server").ElementAt(group.Servers[0].Index));
+        }
+
+        ServerConfig[] quic = [.. servers.Where(s => s.Http3 && s.Listens.Any(l => l.Http3))];
+        if (quic.Any(s => s.QuicRetry) && quic.Any(s => !s.QuicRetry))
+        {
+            Warn("\"quic_retry\" is a process-wide MsQuic setting; it applies to every QUIC listener", block.All("server").ElementAt(quic.First(s => s.QuicRetry).Index));
+        }
+
         return new HttpConfig
         {
             Servers = servers,
-            ListenGroups = BuildListenGroups(servers),
+            ListenGroups = groups,
             Upstreams = upstreams,
             RateZones = _rateZones,
             ConnectionZones = _connectionZones,
+            ProxyCacheZones = _proxyCaches,
             KeepAliveTimeout = scope.Get("keepalive_timeout") is { } kt ? NginxValues.ParseTime(kt) : TimeSpan.FromSeconds(75),
             KeepAliveRequests = scope.Get("keepalive_requests") is { } kr ? NginxValues.ParseInt(kr) : 1000,
             ClientHeaderTimeout = scope.Get("client_header_timeout") is { } cht ? NginxValues.ParseTime(cht) : TimeSpan.FromSeconds(60),
@@ -228,7 +241,8 @@ public sealed partial class ConfigCompiler
         };
     }
 
-    private UpstreamGroup CompileUpstream(Directive u, bool stream = false)
+    /// <param name="resolver">The enclosing block's <c>resolver</c>; one inside the upstream block takes precedence.</param>
+    private UpstreamGroup CompileUpstream(Directive u, bool stream = false, Directive? resolver = null, Directive? resolverTimeout = null)
     {
         ConfigBlock block = u.Block!;
         BalancerKind balancer = BalancerKind.RoundRobin;
@@ -258,9 +272,12 @@ public sealed partial class ConfigCompiler
         }
 
         List<UpstreamPeer> peers = [];
+        List<ResolvedServer> resolved = [];
         foreach (Directive d in block.All("server"))
         {
-            (string host, int port) = stream ? ParseStreamEndpoint(d) : ParseHostPort(d, d.Args[0], 80);
+            bool resolve = false;
+            string? unix = d.Args[0].StartsWith("unix:", StringComparison.Ordinal) ? ParseUnixPath(d, d.Args[0]) : null;
+            (string host, int port) = unix is not null ? ("", 0) : stream ? ParseStreamEndpoint(d) : ParseHostPort(d, d.Args[0], 80);
             int weight = 1, maxFails = 1;
             var failTimeout = TimeSpan.FromSeconds(10);
             bool backup = false, down = false;
@@ -291,7 +308,10 @@ public sealed partial class ConfigCompiler
                     case "down" when eq < 0:
                         down = true;
                         break;
-                    case "max_conns" or "resolve" or "slow_start" or "service" or "route" or "drain" when !stream:
+                    case "resolve" when eq < 0 && unix is null:
+                        resolve = !IPAddress.TryParse(host, out _);
+                        break;
+                    case "max_conns" or "slow_start" or "service" or "route" or "drain" when !stream:
                         Warn($"parameter \"{key}\" of \"server\" directive is not supported and ignored", d);
                         break;
                     default:
@@ -299,19 +319,93 @@ public sealed partial class ConfigCompiler
                 }
             }
 
-            peers.Add(new UpstreamPeer(host, port, weight, maxFails, failTimeout, backup, down));
+            if (resolve)
+            {
+                resolved.Add(new ResolvedServer(host, port, weight, maxFails, failTimeout, backup, down));
+                continue;
+            }
+
+            peers.Add(unix is not null
+                ? UpstreamPeer.Unix(unix, weight, maxFails, failTimeout, backup, down)
+                : new UpstreamPeer(host, port, weight, maxFails, failTimeout, backup, down));
         }
 
-        if (peers.Count == 0)
+        if (peers.Count == 0 && resolved.Count == 0)
         {
             throw new ConfigException($"no servers are inside upstream", u);
         }
 
+        ResolverSettings? resolverSettings = null;
+        if (resolved.Count > 0)
+        {
+            Directive? use = block.Last("resolver") ?? resolver;
+            resolverSettings = use is null
+                ? throw new ConfigException($"no resolver defined to resolve \"{resolved[0].Host}\"", block.All("server").First(s => s.Args.Contains("resolve")))
+                : ParseResolver(use, block.Last("resolver_timeout") ?? resolverTimeout);
+        }
+
         return new UpstreamGroup(u.Args[0], peers, balancer, hashKey, consistent, randomTwo)
         {
+            ResolvedServers = resolved,
+            Resolver = resolverSettings,
             Keepalive = block.Last("keepalive") is { } ka ? NginxValues.ParseInt(ka) : 0,
+            KeepaliveTimeout = block.Last("keepalive_timeout") is { } kt ? NginxValues.ParseTime(kt) : TimeSpan.FromSeconds(60),
             HealthCheck = ParseHealthCheck(block),
         };
+    }
+
+    /// <summary><c>resolver address ... [valid=time] [ipv6=on|off] [status_zone=zone]</c>; names are resolved once, here.</summary>
+    private static ResolverSettings ParseResolver(Directive d, Directive? timeout)
+    {
+        List<IPEndPoint> servers = [];
+        TimeSpan? valid = null;
+        bool ipv6 = true;
+        foreach (string arg in d.Args)
+        {
+            if (arg.StartsWith("valid=", StringComparison.Ordinal))
+            {
+                valid = NginxValues.TryParseTime(arg[6..], out TimeSpan v) && v > TimeSpan.Zero ? v : throw ConfigException.InvalidValue(d, arg);
+            }
+            else if (arg.StartsWith("ipv6=", StringComparison.Ordinal))
+            {
+                ipv6 = arg[5..] switch { "on" => true, "off" => false, _ => throw ConfigException.InvalidValue(d, arg) };
+            }
+            else if (arg.StartsWith("ipv4=", StringComparison.Ordinal) || arg.StartsWith("status_zone=", StringComparison.Ordinal))
+            {
+                if (arg == "ipv4=off")
+                {
+                    throw new ConfigException("\"ipv4=off\" is not supported", d);
+                }
+            }
+            else
+            {
+                (string host, int port) = arg.Contains(':') && !arg.StartsWith('[') && arg.IndexOf(':') != arg.LastIndexOf(':')
+                    ? (arg, 53) // a bare IPv6 address
+                    : ParseHostPort(d, arg, 53);
+                IPAddress[] addresses = IPAddress.TryParse(host, out IPAddress? ip) ? [ip] : ResolveResolverHost(d, host);
+                servers.AddRange(addresses.Select(a => new IPEndPoint(a, port)));
+            }
+        }
+
+        if (servers.Count == 0)
+        {
+            throw new ConfigException("no name servers defined", d);
+        }
+
+        TimeSpan wait = timeout is null ? TimeSpan.FromSeconds(30) : NginxValues.ParseTime(timeout);
+        return new ResolverSettings(new DnsClient(servers, wait), valid, ipv6);
+    }
+
+    private static IPAddress[] ResolveResolverHost(Directive d, string host)
+    {
+        try
+        {
+            return Dns.GetHostAddresses(host);
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            throw new ConfigException($"host not found in resolver \"{host}\" ({ex.Message})", d);
+        }
     }
 
     private static HealthCheckSettings? ParseHealthCheck(ConfigBlock block)
@@ -355,7 +449,7 @@ public sealed partial class ConfigCompiler
             }
         }
 
-        foreach (Directive peer in block.All("server"))
+        foreach (Directive peer in block.All("server").Where(s => !s.Args[0].StartsWith("unix:", StringComparison.Ordinal)))
         {
             (string host, _) = ParseHostPort(peer, peer.Args[0], 80);
             if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
@@ -365,6 +459,13 @@ public sealed partial class ConfigCompiler
         }
 
         return new HealthCheckSettings(interval, timeout, uri, status);
+    }
+
+    /// <summary>The path of a <c>unix:</c> address. Unix domain sockets are supported on Linux, macOS and Windows 10 1803+.</summary>
+    private static string ParseUnixPath(Directive d, string value)
+    {
+        string path = value[5..];
+        return path.Length == 0 || path.Contains('$') || path.Any(char.IsControl) ? throw ConfigException.InvalidValue(d, value) : path;
     }
 
     private static (string Host, int Port) ParseHostPort(Directive d, string value, int defaultPort)
@@ -414,6 +515,8 @@ public sealed partial class ConfigCompiler
             Listens = listens,
             Tls = listens.Any(l => l.Ssl) ? LoadTls(scope, s) with { Handshake = handshake } : null,
             Http2 = scope.Flag("http2", false),
+            Http3 = scope.Flag("http3", true),
+            QuicRetry = scope.Flag("quic_retry", false),
             MergeSlashes = scope.Flag("merge_slashes", true),
         };
 
@@ -631,23 +734,7 @@ public sealed partial class ConfigCompiler
             loaded.Add(LoadCertificate(certs[i], _paths.ResolveConf(certs[i].Args[0]), _paths.ResolveConf(keys[i].Args[0]), passwords));
         }
 
-        SslProtocols protocols = SslProtocols.None;
-        IReadOnlyList<string> protocolArgs = scope.Get("ssl_protocols")?.Args ?? ["TLSv1.2", "TLSv1.3"];
-        foreach (string p in protocolArgs)
-        {
-#pragma warning disable SYSLIB0039, CA5397
-            protocols |= p switch
-            {
-                "TLSv1" => SslProtocols.Tls,
-                "TLSv1.1" => SslProtocols.Tls11,
-                "TLSv1.2" => SslProtocols.Tls12,
-                "TLSv1.3" => SslProtocols.Tls13,
-                "SSLv2" or "SSLv3" => SslProtocols.None,
-                _ => throw ConfigException.InvalidValue(scope.Get("ssl_protocols")!, p),
-            };
-#pragma warning restore SYSLIB0039, CA5397
-        }
-
+        SslProtocols protocols = ParseSslProtocols(scope.Get("ssl_protocols"));
         ClientCertificatePolicy clientPolicy = scope.String("ssl_verify_client") switch
         {
             null or "off" => ClientCertificatePolicy.Off,
@@ -672,12 +759,34 @@ public sealed partial class ConfigCompiler
             throw ConfigException.InvalidValue(scope.Get("ssl_verify_depth")!, scope.String("ssl_verify_depth")!);
         }
 
-        return new TlsSettings([.. loaded], protocols == SslProtocols.None ? SslProtocols.Tls12 | SslProtocols.Tls13 : protocols)
+        return new TlsSettings([.. loaded], protocols)
         {
             ClientCertificate = clientPolicy,
             ClientAuthorities = authorities,
             ClientVerifyDepth = verifyDepth,
         };
+    }
+
+    /// <summary>An <c>ssl_protocols</c>-style list; SSLv2/SSLv3 are accepted and never enabled. Defaults to TLS 1.2 and 1.3.</summary>
+    private static SslProtocols ParseSslProtocols(Directive? directive)
+    {
+        SslProtocols protocols = SslProtocols.None;
+        foreach (string p in directive?.Args ?? ["TLSv1.2", "TLSv1.3"])
+        {
+#pragma warning disable SYSLIB0039, CA5397
+            protocols |= p switch
+            {
+                "TLSv1" => SslProtocols.Tls,
+                "TLSv1.1" => SslProtocols.Tls11,
+                "TLSv1.2" => SslProtocols.Tls12,
+                "TLSv1.3" => SslProtocols.Tls13,
+                "SSLv2" or "SSLv3" => SslProtocols.None,
+                _ => throw ConfigException.InvalidValue(directive!, p),
+            };
+#pragma warning restore SYSLIB0039, CA5397
+        }
+
+        return protocols == SslProtocols.None ? SslProtocols.Tls12 | SslProtocols.Tls13 : protocols;
     }
 
     private X509Certificate2[] LoadClientAuthorities(Directive directive)
@@ -713,7 +822,7 @@ public sealed partial class ConfigCompiler
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or FormatException)
         {
-            throw new ConfigException($"cannot load \"ssl_client_certificate\" \"{path}\" ({ex.Message})", directive);
+            throw new ConfigException($"cannot load \"{directive.Name}\" \"{path}\" ({ex.Message})", directive);
         }
     }
 

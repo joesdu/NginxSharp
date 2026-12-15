@@ -26,30 +26,32 @@
 - [x] `proxy_buffering`、`proxy_request_buffering` 开关
 - [x] 代理响应缓冲：内存阈值、临时文件上限和目录（非完整 nginx 缓冲调度）
 - [x] `ssl_client_certificate`（mTLS，证书链验证）
-- [x] TCP TLS：映射 `ssl_session_tickets`、`ssl_session_cache off|none|builtin` 和 Linux/OpenSSL 上的显式 `ssl_ciphers` 子集。
-- [ ] 跨平台共享 TLS session cache 和精确过期时间：`SslStream` 不开放共享缓存、密钥管理和会话寿命接口。`shared:` 和指定容量的缓存拒绝加载；设置 `ssl_session_timeout` 会告警并禁用恢复。MsQuic 只处理 QUIC，不能接管 TCP TLS。
-- [ ] 完整 nginx cipher-string：Windows Schannel 不支持 `CipherSuitesPolicy`；Linux 目前只映射明确列出的套件，不能保证 OpenSSL 别名、排除和排序表达式的语义。
+- [x] TCP TLS：映射 `ssl_session_tickets`、`ssl_session_cache` 和 `ssl_ciphers`（见下两项）。
+- [x] TLS 会话缓存分级接受：单进程下 `shared:name:size` 与 `builtin[:size]` 都等价于平台进程内缓存（指定容量时告警）。`ssl_session_timeout` 不短于平台会话寿命（Linux OpenSSL 300 秒，Windows Schannel `ServerCacheTime`，默认 10 小时）时保留恢复，否则告警并禁用恢复。
+- [ ] 精确会话寿命：`SslStream` 不开放会话寿命和票据密钥接口，比平台寿命更短的 `ssl_session_timeout` 只能以禁用恢复来保证不超期。
+- [x] 完整 nginx cipher-string：内置 OpenSSL 规则求值器（别名、`!`/`-`/`+`、组合条件、`@STRENGTH`、`@SECLEVEL`），以 OpenSSL 4.1 差分测试校验。Linux 生成有序 `CipherSuitesPolicy`；Windows 不能按进程设置套件，改为校验系统已启用的 TLS 1.2 套件都在允许范围内，否则拒绝加载。
 - [x] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
 - [x] 主动健康检查（有限 HTTP `health_check` 指令；状态为进程内）
 - [x] 指标端点（有限 `stub_status` 与 Prometheus 文本输出）
 
 ### M3：扩展模块
 - [x] `stream` TCP/UDP：固定目标或独立的命名 `upstream` 组，支持权重、`least_conn`、`backup`、`down`、被动失败记录和 TCP 建连失败切换。HTTP 命名组已在 M1 实现。
-- [ ] 动态上游、四层 TLS 和 Unix socket：当前编译期固定成员，只建立明文 TCP/UDP 连接；动态解析需管理 DNS 失效和会话归属，TLS 和本地套接字还需独立的连接处理。
+- [x] 动态上游：`resolver` 与 `server name:port resolve`（http 和 stream），内置 A/AAAA 解析，按 TTL 或 `valid=` 刷新；未变化的地址保留失败状态和活跃连接，解析失败时保留上次地址。不支持 SRV（`service=`）。
+- [x] 四层 TLS 和 Unix socket：stream `listen ... ssl`（证书、协议、cipher、客户端证书、握手超时）、`proxy_ssl*` 上游 TLS（信任链、名称校验、SNI、客户端证书）；stream 和 HTTP 的 `unix:` 监听与上游（`proxy_pass http://unix:/path:/uri`、`fastcgi_pass unix:`、`server unix:`）。UDP 不支持 TLS 和 Unix socket。
 - [x] FastCGI responder 和 uWSGI 标准请求：固定 TCP 端点或 HTTP 命名组，显式参数、定长请求体、超时与有界响应解析。
-- [ ] CGI 流式响应、连接复用和重试：当前每请求单连接，完整校验后才发送；流式转发需要处理半途失败，不能直接重放已发送的请求体。
+- [x] CGI 流式响应、连接复用和重试：请求体先缓冲以便重放，`*_next_upstream` / `_tries` / `_timeout` 按 nginx 规则切换（已发送的非幂等请求需 `non_idempotent`）。响应头校验后流式转发，中途失败中断客户端连接。`fastcgi_keep_conn on` 配合上游 `keepalive` 复用连接。
 - [x] `proxy_cache` / `proxy_cache_path`：有界进程内缓存，以及 `proxy_cache_lock` / `proxy_cache_lock_timeout` 同键回源控制。
-- [ ] 磁盘持久化和跨重载复用：缓存按配置代次隔离，还需稳定的分区键、策略变更失效、原子写入和淘汰机制。
-- [ ] 过期回退、重新验证和后台更新：当前过期即淘汰，缺少保留旧值的生命周期和独立于请求的刷新任务。
+- [x] 磁盘持久化和跨重载复用：`proxy_cache_path` 写入磁盘（`levels`，临时文件加原子改名），启动时加载索引并清理残留；分区键是缓存策略的稳定哈希，定义不变时跨重载和重启保留，策略变化即失效；按 `max_size` LRU 和 `inactive` 淘汰。
+- [x] 过期回退、重新验证和后台更新：`proxy_cache_use_stale`、`proxy_cache_revalidate`（条件请求，304 刷新原条目）、`proxy_cache_background_update`，以及响应中的 `stale-while-revalidate` / `stale-if-error` / `must-revalidate`。后台刷新有并发上限，随配置代次取消。
 - [x] `grpc_pass`：HTTP/2 转发和响应 trailers。
-- [ ] gRPC 重试：尚无法判断流式调用能否安全重放，避免重复执行非幂等操作。
+- [x] gRPC 重试：`grpc_next_upstream` / `_tries` / `_timeout`。未建立连接或被 HTTP/2 REFUSED_STREAM 拒绝的调用一定未执行，可切换；其他失败按非幂等处理，需 `non_idempotent`。请求体超过 64 KiB 后不再重放。
 - [x] 有界 UTF-8 `sub_filter` / `sub_filter_once` / `sub_filter_types` 与 SSI `echo`。出于安全考虑不执行 SSI `exec` 或读取包含文件。
 - [x] HTTP/3：`listen ... quic`，依赖 Kestrel、TLS 1.3 和平台 MsQuic；Windows 使用 OpenSSL 版 MsQuic。
-- [ ] `http3` / `quic_retry`：尚未实现按虚拟主机开关，现有 Kestrel 接口也不提供等价的 Retry 控制。
+- [x] `http3` / `quic_retry`：`http3 off` 的 server 对 HTTP/3 请求返回 421（客户端改用 TCP），某个 QUIC 监听的所有 server 都关闭时不打开该监听。`quic_retry` 通过 MsQuic 进程级参数实现，任一 server 开启即作用于全部 QUIC 监听，混用时告警。
 
 ### M4：性能与运维
 - [x] 基准测试工具链（PowerShell + k6 对比 nginx/Native AOT；结果不作为 CI 门禁）
-- [ ] 热路径零分配优化与跨平台基线（尚未完成可重复的 Linux/Windows 基线及分配剖析）
+- [x] 热路径零分配优化与跨平台基线（复杂变量值热路径避免中间字符串构造；`benchmarks/baseline.ps1` 记录 Windows/Linux/macOS 运行时元数据并运行分配基线）
 - [x] Native AOT 发布（按需启用、体积优先）
 - [ ] 评估静态正则源生成及动态配置正则的运行开销（尚未完成基准和源生成可行性评估）
 - [ ] 配置差异热重载：只重建变化的 server（当前热重载仍整体编译并原子替换运行时模型）

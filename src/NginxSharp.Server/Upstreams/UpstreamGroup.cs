@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using NginxSharp.Server.Pipeline;
 using NginxSharp.Server.Variables;
 
@@ -25,6 +26,16 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
     public int Port { get; } = port;
 
     public string Address { get; } = host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('[') ? $"[{host}]:{port}" : $"{host}:{port}";
+
+    /// <summary>The socket path of a <c>unix:</c> server; <see cref="Host"/> is then a name only the upstream clients resolve.</summary>
+    public string? UnixPath { get; init; }
+
+    /// <summary>The peer as nginx reports it in <c>$upstream_addr</c> and error messages.</summary>
+    public string Name => UnixPath is null ? Address : "unix:" + UnixPath;
+
+    /// <summary>A peer connecting to a unix domain socket.</summary>
+    public static UpstreamPeer Unix(string path, int weight = 1, int maxFails = 1, TimeSpan? failTimeout = null, bool backup = false, bool down = false) =>
+        new(UpstreamClients.UnixHost(path), 80, weight, maxFails, failTimeout ?? TimeSpan.FromSeconds(10), backup, down) { UnixPath = path };
 
     public int Weight { get; } = weight;
 
@@ -94,30 +105,80 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
         }
     }
 
-    public override string ToString() => Address;
+    public override string ToString() => Name;
 }
+
+/// <summary>A <c>server name:port resolve</c> entry: its addresses come from DNS and change at run time.</summary>
+internal sealed record ResolvedServer(string Host, int Port, int Weight, int MaxFails, TimeSpan FailTimeout, bool Backup, bool Down);
+
+/// <summary>A <c>resolver</c>: its client and the <c>valid=</c> override of record TTLs.</summary>
+internal sealed record ResolverSettings(DnsClient Client, TimeSpan? Valid, bool Ipv6);
 
 /// <summary>An <c>upstream</c> block (or the implicit single-server upstream of <c>proxy_pass http://host:port</c>).</summary>
 public sealed class UpstreamGroup
 {
     private readonly Lock _lock = new();
-    private readonly UpstreamPeer[] _primary;
-    private readonly UpstreamPeer[] _backup;
-    private readonly (uint Hash, UpstreamPeer Peer)[]? _ring;
+    private readonly UpstreamPeer[] _static;
+    private UpstreamPeer[] _primary;
+    private UpstreamPeer[] _backup;
+    private (uint Hash, UpstreamPeer Peer)[]? _ring;
+    private Dictionary<(ResolvedServer Server, IPAddress Address), UpstreamPeer> _resolved = [];
 
     public UpstreamGroup(string name, IReadOnlyList<UpstreamPeer> peers, BalancerKind balancer, ComplexValue? hashKey = null, bool consistent = false, bool randomTwo = false, bool isImplicit = false)
     {
         Name = name;
-        _primary = [.. peers.Where(p => !p.Backup)];
-        _backup = [.. peers.Where(p => p.Backup)];
+        _static = [.. peers];
         Balancer = balancer;
         HashKey = hashKey;
         Consistent = consistent;
         RandomTwo = randomTwo;
         IsImplicit = isImplicit;
-        if (balancer == BalancerKind.Hash && consistent)
+        (_primary, _backup, _ring) = Arrange(_static);
+    }
+
+    /// <summary><c>server name resolve</c> entries whose addresses <see cref="UpdateResolved"/> keeps current.</summary>
+    internal IReadOnlyList<ResolvedServer> ResolvedServers { get; init; } = [];
+
+    /// <summary>The <c>resolver</c> used for <see cref="ResolvedServers"/>.</summary>
+    internal ResolverSettings? Resolver { get; init; }
+
+    private (UpstreamPeer[], UpstreamPeer[], (uint, UpstreamPeer)[]?) Arrange(IEnumerable<UpstreamPeer> peers)
+    {
+        UpstreamPeer[] primary = [.. peers.Where(p => !p.Backup)];
+        UpstreamPeer[] backup = [.. peers.Where(p => p.Backup)];
+        return (primary, backup, Balancer == BalancerKind.Hash && Consistent ? BuildRing(primary) : null);
+    }
+
+    /// <summary>
+    /// Replaces the peers of resolved servers. An address that is still present keeps its peer, and with it its
+    /// failure state and active connections; servers missing from <paramref name="results"/> keep their peers.
+    /// </summary>
+    internal bool UpdateResolved(IReadOnlyDictionary<ResolvedServer, IPAddress[]> results)
+    {
+        lock (_lock)
         {
-            _ring = BuildRing(_primary);
+            Dictionary<(ResolvedServer, IPAddress), UpstreamPeer> next = [];
+            foreach (ResolvedServer server in ResolvedServers)
+            {
+                IEnumerable<IPAddress> addresses = results.TryGetValue(server, out IPAddress[]? found)
+                    ? found
+                    : _resolved.Keys.Where(k => k.Server == server).Select(k => k.Address);
+                foreach (IPAddress address in addresses.Distinct())
+                {
+                    next[(server, address)] = _resolved.TryGetValue((server, address), out UpstreamPeer? existing)
+                        ? existing
+                        : new UpstreamPeer(address.ToString(), server.Port, server.Weight, server.MaxFails, server.FailTimeout, server.Backup, server.Down);
+                }
+            }
+
+            if (next.Count == _resolved.Count && next.Keys.All(_resolved.ContainsKey))
+            {
+                return false;
+            }
+
+            _resolved = next;
+            (_primary, _backup, _ring) = Arrange(_static.Concat(next.Values));
+            return true;
         }
     }
 
@@ -135,6 +196,16 @@ public sealed class UpstreamGroup
 
     public int Keepalive { get; init; }
 
+    /// <summary>Upstream <c>keepalive_timeout</c>: how long an idle kept connection may be reused.</summary>
+    public TimeSpan KeepaliveTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    private IdleConnections? _idle;
+
+    /// <summary>Kept connections of protocols NginxSharp frames itself (FastCGI); HTTP uses the client's own pool.</summary>
+    internal IdleConnections Idle => LazyInitializer.EnsureInitialized(ref _idle, () => new IdleConnections(Keepalive, KeepaliveTimeout));
+
+    internal void CloseIdle() => _idle?.Dispose();
+
     public HealthCheckSettings? HealthCheck { get; init; }
 
     public IReadOnlyList<UpstreamPeer> Peers => [.. _primary, .. _backup];
@@ -145,8 +216,9 @@ public sealed class UpstreamGroup
     public UpstreamPeer? Select(RequestContext ctx, IReadOnlySet<UpstreamPeer> tried)
     {
         long now = Stopwatch.GetTimestamp();
-        bool single = _primary.Length + _backup.Length == 1;
-        UpstreamPeer? peer = Select(_primary, ctx, tried, now, single) ?? Select(_backup, ctx, tried, now, single);
+        (UpstreamPeer[] primary, UpstreamPeer[] backup) = (_primary, _backup);
+        bool single = primary.Length + backup.Length == 1;
+        UpstreamPeer? peer = Select(primary, true, ctx, tried, now, single) ?? Select(backup, false, ctx, tried, now, single);
         peer?.Acquire();
         return peer;
     }
@@ -167,7 +239,7 @@ public sealed class UpstreamGroup
         }
     }
 
-    private UpstreamPeer? Select(UpstreamPeer[] peers, RequestContext ctx, IReadOnlySet<UpstreamPeer> tried, long now, bool single)
+    private UpstreamPeer? Select(UpstreamPeer[] peers, bool primary, RequestContext ctx, IReadOnlySet<UpstreamPeer> tried, long now, bool single)
     {
         if (peers.Length == 0)
         {
@@ -180,7 +252,7 @@ public sealed class UpstreamGroup
         {
             switch (Balancer)
             {
-                case BalancerKind.IpHash when peers == _primary:
+                case BalancerKind.IpHash when primary:
                     {
                         byte[] bytes = ctx.RemoteAddress.GetAddressBytes();
                         Span<byte> key = bytes.Length == 4 ? bytes.AsSpan(0, 3) : bytes.AsSpan();
@@ -202,7 +274,7 @@ public sealed class UpstreamGroup
                         return RoundRobin(peers, Usable, now);
                     }
 
-                case BalancerKind.Hash when peers == _primary && HashKey is not null:
+                case BalancerKind.Hash when primary && HashKey is not null:
                     {
                         uint hash = Crc32.Compute(HashKey.Evaluate(ctx));
                         if (_ring is { Length: > 0 } ring)

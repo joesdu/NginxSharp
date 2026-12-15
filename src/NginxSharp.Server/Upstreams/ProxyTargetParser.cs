@@ -24,6 +24,23 @@ public sealed class UpstreamResolver(IReadOnlyDictionary<string, UpstreamGroup> 
         return Parse(translated);
     }
 
+    /// <summary><c>unix:/path/to/socket[:/uri]</c>; a Windows path may start with a drive letter.</summary>
+    private (ProxyTarget? Target, string? Error) ParseUnix(string scheme, string url, string rest)
+    {
+        int start = rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? 2 : 0;
+        int colon = rest.IndexOf(':', start);
+        string path = colon < 0 ? rest : rest[..colon];
+        string? uri = colon < 0 ? null : rest[(colon + 1)..];
+        if (path.Length <= start || uri is not null && !uri.StartsWith('/'))
+        {
+            return (null, $"invalid URL prefix in \"{url}\"");
+        }
+
+        // nginx sends "localhost" as $proxy_host for unix domain sockets.
+        UpstreamGroup group = _implicit.GetOrAdd($"{scheme}://unix:{path}", _ => new UpstreamGroup("unix:" + path, [UpstreamPeer.Unix(path)], BalancerKind.RoundRobin, isImplicit: true));
+        return (new ProxyTarget(scheme, group, uri, "localhost", ""), null);
+    }
+
     /// <returns>The parsed target, or an error message.</returns>
     public (ProxyTarget? Target, string? Error) Parse(string url)
     {
@@ -44,7 +61,7 @@ public sealed class UpstreamResolver(IReadOnlyDictionary<string, UpstreamGroup> 
         string rest = url[(scheme.Length + 3)..];
         if (rest.StartsWith("unix:", StringComparison.Ordinal))
         {
-            return (null, $"unix domain sockets are not supported in \"{url}\"");
+            return ParseUnix(scheme, url, rest[5..]);
         }
 
         int slash = rest.IndexOf('/', StringComparison.Ordinal);

@@ -74,7 +74,7 @@ with(StringComparer.OrdinalIgnoreCase),         "Connection", "Keep-Alive", "Pro
             }
 
             _ = tried.Add(peer);
-            addrs.Add(peer.Address);
+            addrs.Add(peer.Name);
             long attemptStart = Stopwatch.GetTimestamp();
             List<string> connectTimes = [];
             using CancellationTokenSource cts = p.IgnoreClientAbort ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ctx.Http.RequestAborted);
@@ -115,7 +115,7 @@ with(StringComparer.OrdinalIgnoreCase),         "Connection", "Keep-Alive", "Pro
                 peer.Release(true);
                 statuses.Add(f == NextUpstreamConditions.Timeout ? "504" : "502");
                 times.Add(elapsed);
-                ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"{failureMessage}, upstream: \"{target.Scheme}://{peer.Address}{pathAndQuery}\"", ctx);
+                ctx.Config.ErrorLog.Log(DiagnosticLevel.Error, $"{failureMessage}, upstream: \"{target.Scheme}://{peer.Name}{pathAndQuery}\"", ctx);
                 if (CanRetry(ctx, p, f, method, body, tried.Count, maxTries, started))
                 {
                     continue;

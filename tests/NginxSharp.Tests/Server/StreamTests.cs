@@ -143,7 +143,7 @@ public sealed class StreamTests(TestContext testContext)
     [TestMethod]
     [DataRow("server localhost;")]
     [DataRow("server 127.0.0.1:9000; ip_hash;")]
-    [DataRow("server 127.0.0.1:9000 resolve;")]
+    [DataRow("server app.test:9000 resolve;")]
     [DataRow("server 127.0.0.1:9000; health_check;")]
     public void StreamRejectsUnsupportedGroupSettings(string settings)
     {

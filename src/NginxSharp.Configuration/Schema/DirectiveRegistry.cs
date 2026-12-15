@@ -131,8 +131,31 @@ public static class DirectiveRegistry
         Block("http", M, 0, 0);
         Block("stream", M, 0, 0);
         Block("server", ST, 0, 0);
-        Add("listen", STS, 1, 2, repeat: true);
+        Add("listen", STS, 1, 3, repeat: true);
         Add("proxy_pass", STS, 1, 1);
+        const DirectiveContext streamAny = ST | STS;
+        Add("ssl_certificate", streamAny, 1, 1, repeat: true);
+        Add("ssl_certificate_key", streamAny, 1, 1, repeat: true);
+        Add("ssl_password_file", streamAny, 1, 1);
+        Add("ssl_protocols", streamAny, 1, More);
+        Add("ssl_ciphers", streamAny, 1, 1);
+        Flag("ssl_prefer_server_ciphers", streamAny);
+        Add("ssl_session_cache", streamAny, 1, 2);
+        Add("ssl_session_timeout", streamAny, 1, 1);
+        Flag("ssl_session_tickets", streamAny);
+        Add("ssl_handshake_timeout", streamAny, 1, 1);
+        Add("ssl_client_certificate", streamAny, 1, 1);
+        Add("ssl_verify_client", streamAny, 1, 1);
+        Add("ssl_verify_depth", streamAny, 1, 1);
+        Flag("proxy_ssl", streamAny);
+        Flag("proxy_ssl_verify", streamAny);
+        Add("proxy_ssl_verify_depth", streamAny, 1, 1);
+        Flag("proxy_ssl_server_name", streamAny);
+        Add("proxy_ssl_name", streamAny, 1, 1);
+        Add("proxy_ssl_trusted_certificate", streamAny, 1, 1);
+        Add("proxy_ssl_protocols", streamAny, 1, More);
+        Add("proxy_ssl_certificate", streamAny, 1, 1);
+        Add("proxy_ssl_certificate_key", streamAny, 1, 1);
         const DirectiveContext mailServer = DirectiveContext.MailServer;
         const DirectiveContext mail = DirectiveContext.Mail | mailServer;
         Block("mail", M, 0, 0);
@@ -239,8 +262,11 @@ public static class DirectiveRegistry
         NoOp("open_file_cache_valid", HSL, 1, 1);
         NoOp("open_file_cache_min_uses", HSL, 1, 1);
         NoOp("open_file_cache_errors", HSL, 1, 1);
-        NoOp("resolver", HSL, 1, More);
-        NoOp("resolver_timeout", HSL, 1, 1);
+        // Used by "server ... resolve" in upstream blocks; other lookups use the system resolver.
+        Add("resolver", H | U | ST | DirectiveContext.StreamUpstream, 1, More);
+        Add("resolver_timeout", H | U | ST | DirectiveContext.StreamUpstream, 1, 1);
+        NoOp("resolver", S | L | STS, 1, More);
+        NoOp("resolver_timeout", S | L | STS, 1, 1);
         NoOp("http2_max_concurrent_streams", H | S, 1, 1);
         NoOp("http2_recv_buffer_size", H, 1, 1);
         NoOp("http2_chunk_size", HSL, 1, 1);
@@ -372,13 +398,13 @@ public static class DirectiveRegistry
         Add("proxy_cache_valid", HSL, 1, More);
         Add("proxy_cache_bypass", HSL, 1, More, repeat: true);
         Add("proxy_no_cache", HSL, 1, More, repeat: true);
-        Unsupported("proxy_cache_use_stale", HSL, 1, More);
+        Add("proxy_cache_use_stale", HSL, 1, More);
         Flag("proxy_cache_lock", HSL);
         Add("proxy_cache_lock_timeout", HSL, 1, 1);
         Unsupported("proxy_cache_methods", HSL, 1, More);
         Unsupported("proxy_cache_min_uses", HSL, 1, 1);
-        Unsupported("proxy_cache_revalidate", HSL, 1, 1);
-        Unsupported("proxy_cache_background_update", HSL, 1, 1);
+        Flag("proxy_cache_revalidate", HSL);
+        Flag("proxy_cache_background_update", HSL);
 
         Add("limit_req_zone", H, 3, 4, repeat: true);
         Add("limit_req", HSL, 1, 3, repeat: true);
@@ -398,9 +424,23 @@ public static class DirectiveRegistry
         Add("uwsgi_pass", L | LIF, 1, 1);
         Add("uwsgi_param", HSL, 2, 3, repeat: true);
         Add("uwsgi_read_timeout", HSL, 1, 1);
+        foreach (string gateway in (string[])["fastcgi", "uwsgi"])
+        {
+            Add(gateway + "_connect_timeout", HSL, 1, 1);
+            Add(gateway + "_send_timeout", HSL, 1, 1);
+            Add(gateway + "_next_upstream", HSL, 1, More);
+            Add(gateway + "_next_upstream_tries", HSL, 1, 1);
+            Add(gateway + "_next_upstream_timeout", HSL, 1, 1);
+        }
+
+        Flag("fastcgi_keep_conn", HSL);
         Unsupported("scgi_pass", L | LIF, 1, 1);
         Add("grpc_pass", L | LIF, 1, 1);
         Add("grpc_set_header", HSL, 2, 2, repeat: true);
+        Add("grpc_connect_timeout", HSL, 1, 1);
+        Add("grpc_next_upstream", HSL, 1, More);
+        Add("grpc_next_upstream_tries", HSL, 1, 1);
+        Add("grpc_next_upstream_timeout", HSL, 1, 1);
         Add("stub_status", S | L, 0, 1);
         Add("prometheus_metrics", L, 0, 0);
         Unsupported("mirror", HSL, 1, 1);
@@ -413,8 +453,8 @@ public static class DirectiveRegistry
         Unsupported("image_filter", L, 1, 3);
         Unsupported("mp4", L, 0, 0);
         Unsupported("flv", L, 0, 0);
-        Unsupported("http3", H | S, 1, 1);
-        Unsupported("quic_retry", H | S, 1, 1);
+        Flag("http3", H | S);
+        Flag("quic_retry", H | S);
         Unsupported("add_trailer", HSL | LIF, 2, 3);
 
         return d;

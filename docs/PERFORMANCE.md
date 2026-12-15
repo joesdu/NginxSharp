@@ -24,4 +24,14 @@ dotnet build --configuration Release
 dotnet test --configuration Release --no-build
 ```
 
-当前性能待办：热路径分配剖析、静态正则源生成评估、增量重载，以及 Linux/macOS 与 nginx 的同等基线采集。
+## 跨平台热路径基线
+
+使用 PowerShell 7.2+ 在 Windows、Linux 或 macOS 上运行同一条分配基线。脚本记录提交、运行时、架构和耗时，并将测试输出与元数据保存到 `artifacts/baseline`；它不把不同机器的绝对分配数作为 CI 门禁。
+
+```powershell
+pwsh benchmarks\baseline.ps1 -Configuration Release
+```
+
+基线测试覆盖多片段 `ComplexValue` 求值：常见短值使用栈上的临时缓冲，只保留最终结果字符串；超过缓冲区的值安全回退到 `StringBuilder`。跨平台比较时应固定 SDK、Configuration、CPU 状态和提交版本。
+
+剩余性能待办：静态正则源生成评估和增量重载。

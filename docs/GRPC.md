@@ -20,7 +20,7 @@ http {
 
 The directive is valid in `location` and `if` blocks. A URI in the target follows the same location-prefix replacement rule as `proxy_pass`; URI targets are rejected in regex, named, and `if` locations. `grpc_pass` and `proxy_pass` cannot be used together in one location.
 
-Validate configuration before starting or reloading:
+aalidate configuration before starting or reloading:
 
 ```text
 nginxsharp -t -p <prefix>
