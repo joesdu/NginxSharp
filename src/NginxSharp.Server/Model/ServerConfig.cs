@@ -29,7 +29,44 @@ public sealed record ListenOptions(IPAddress? Address, int Port, string? UnixPat
     }
 }
 
-public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols);
+public enum ClientCertificatePolicy
+{
+    Off,
+    Optional,
+    OptionalNoCa,
+    Required,
+}
+
+public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols)
+{
+    public ClientCertificatePolicy ClientCertificate { get; init; }
+
+    public X509Certificate2[] ClientAuthorities { get; init; } = [];
+
+    public int ClientVerifyDepth { get; init; } = 1;
+
+    public bool ValidateClientCertificate(X509Certificate2 certificate)
+    {
+        if (ClientAuthorities.Length == 0 && ClientCertificate != ClientCertificatePolicy.OptionalNoCa)
+        {
+            return false;
+        }
+
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(ClientAuthorities);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+        chain.ChainPolicy.ExtraStore.AddRange(ClientAuthorities);
+        _ = chain.ChainPolicy.ApplicationPolicy.Add(new System.Security.Cryptography.Oid("1.3.6.1.5.5.7.3.2"));
+        if (ClientCertificate == ClientCertificatePolicy.OptionalNoCa)
+        {
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+        }
+
+        return chain.Build(certificate) && chain.ChainElements.Count - 2 <= ClientVerifyDepth;
+    }
+}
 
 public sealed class ServerConfig
 {

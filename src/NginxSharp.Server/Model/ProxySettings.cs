@@ -65,6 +65,18 @@ public sealed class ProxySettings
 
     public bool RequestBuffering { get; init; } = true;
 
+    internal const int MemoryLimit = 64 * 1024;
+    internal const int PrefixLimit = 1024 * 1024;
+
+    internal int BufferSize { get; init; } = MemoryLimit;
+
+    internal int MaxTempFileSize { get; init; } = PrefixLimit;
+
+    internal string? TempPath { get; init; }
+
+    // Called only on spill, never during config checks or memory-only transfers.
+    internal string GetTempDirectory() => TempPath is null ? Path.GetTempPath() : Directory.CreateDirectory(TempPath).FullName;
+
     public TimeSpan ClientBodyTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
     public bool IgnoreClientAbort { get; init; }

@@ -23,6 +23,8 @@ public sealed record Binding(IPAddress? Address, int Port, string? UnixPath, boo
 
     public bool ProxyProtocol { get; init; }
 
+    public bool RequestClientCertificate { get; init; }
+
     public override string ToString() => UnixPath is not null ? $"unix:{UnixPath}" : $"{Model.ListenOptions.FormatAddress(Address ?? IPAddress.Any)}:{Port}";
 }
 
@@ -52,7 +54,10 @@ public sealed class NginxHost : IAsyncDisposable
         {
             _holder = new ConfigHolder(config);
             await StartAppAsync(config, cancellationToken);
-            IEnumerable<string> endpoints = _bindings.Select(b => b.ToString()).Concat(config.MailServers.Select(m => $"{m.Protocol}:{m.Endpoint}"));
+            StartHealthChecks(config);
+            IEnumerable<string> endpoints = _bindings.Select(b => b.ToString())
+                .Concat(config.MailServers.Select(m => $"{m.Protocol}:{m.Endpoint}"))
+                .Concat(config.Stream?.Servers.Select(s => s.Listen.ToString()) ?? []);
             config.ErrorLog.Log(DiagnosticLevel.Notice, $"{Modules.HeadersFilter.ProductName}/{Modules.HeadersFilter.ProductVersion} started, listening on {string.Join(", ", endpoints)}");
         }
         finally
@@ -89,8 +94,11 @@ public sealed class NginxHost : IAsyncDisposable
 
             List<Binding> bindings = ComputeBindings(next);
             if (bindings.SequenceEqual(_bindings) &&
-                old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)))
+                old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)) &&
+                StreamEquivalent(old.Stream, next.Stream))
             {
+                next.StreamHost = old.StreamHost;
+                old.StreamHost = null;
                 _holder!.Current = next;
             }
             else
@@ -111,6 +119,8 @@ public sealed class NginxHost : IAsyncDisposable
                 }
             }
 
+            await old.StopHealthChecksAsync();
+            StartHealthChecks(next);
             next.ErrorLog.Log(DiagnosticLevel.Notice, "reconfiguring");
             _ = DisposeLaterAsync(old);
             return null;
@@ -118,6 +128,25 @@ public sealed class NginxHost : IAsyncDisposable
         finally
         {
             _ = _gate.Release();
+        }
+    }
+
+    private static bool StreamEquivalent(StreamConfig? left, StreamConfig? right)
+    {
+        if (left is null || right is null)
+        {
+            return left is null && right is null;
+        }
+
+        return left.Servers.Select(s => (s.Listen.Key, s.ProxyPass.Host, s.ProxyPass.Port))
+            .SequenceEqual(right.Servers.Select(s => (s.Listen.Key, s.ProxyPass.Host, s.ProxyPass.Port)));
+    }
+
+    private static void StartHealthChecks(RuntimeConfig config)
+    {
+        if (config.Http?.Upstreams.Values.Any(g => g.HealthCheck is not null) == true)
+        {
+            config.HealthChecks = new Upstreams.HealthCheckRunner(config.Http.Upstreams, message => config.ErrorLog.Log(DiagnosticLevel.Notice, message));
         }
     }
 
@@ -136,6 +165,10 @@ public sealed class NginxHost : IAsyncDisposable
         {
             RuntimeConfig? config = _holder?.Current;
             config?.ErrorLog.Log(DiagnosticLevel.Notice, graceful ? "gracefully shutting down" : "exiting");
+            if (config is not null)
+            {
+                await config.StopHealthChecksAsync();
+            }
             await StopAppAsync(graceful ? config?.ShutdownTimeout ?? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(1));
             config?.ErrorLog.Log(DiagnosticLevel.Notice, "exit");
         }
@@ -175,6 +208,7 @@ public sealed class NginxHost : IAsyncDisposable
             result.Add(new Binding(null, 0, unix.Listen.UnixPath, unix.Listen.Ssl, unix.Listen.Http2 || unix.Servers.Any(s => s.Http2), unix.Listen.Http3, Protocols(unix))
             {
                 ProxyProtocol = unix.Listen.ProxyProtocol,
+                RequestClientCertificate = NeedsClientCertificate(unix),
             });
         }
 
@@ -192,6 +226,7 @@ public sealed class NginxHost : IAsyncDisposable
                 result.Add(new Binding(v6Any is not null ? IPAddress.IPv6Any : null, byPort.Key.Port, null, ssl, h2, h3, protocols)
                 {
                     ProxyProtocol = list.Any(g => g.Listen.ProxyProtocol),
+                    RequestClientCertificate = list.Any(NeedsClientCertificate),
                 });
                 continue;
             }
@@ -201,6 +236,7 @@ public sealed class NginxHost : IAsyncDisposable
                 result.Add(new Binding(g.Listen.Address, g.Listen.Port, null, g.Listen.Ssl, g.Listen.Http2 || g.Servers.Any(s => s.Http2), g.Listen.Http3, Protocols(g))
                 {
                     ProxyProtocol = g.Listen.ProxyProtocol,
+                    RequestClientCertificate = NeedsClientCertificate(g),
                 });
             }
         }
@@ -209,6 +245,8 @@ public sealed class NginxHost : IAsyncDisposable
     }
 
     private static SslProtocols Protocols(Routing.ListenGroup g) => g.DefaultServer.Tls?.Protocols ?? g.Servers.Select(s => s.Tls?.Protocols).FirstOrDefault(p => p is not null) ?? SslProtocols.Tls12 | SslProtocols.Tls13;
+
+    private static bool NeedsClientCertificate(Routing.ListenGroup g) => g.Listen.Ssl && g.Servers.Any(s => s.Tls is { ClientCertificate: not ClientCertificatePolicy.Off });
 
     private async Task StartAppAsync(RuntimeConfig config, CancellationToken cancellationToken)
     {
@@ -219,6 +257,13 @@ public sealed class NginxHost : IAsyncDisposable
             {
                 _mail = new Mail.MailHost(() => Current);
                 _mail.Start();
+            }
+
+            if (config.Stream is { } stream)
+            {
+                StreamProxyHost host = new(() => Current);
+                host.Start(stream);
+                config.StreamHost = host;
             }
 
             if (bindings.Count > 0 || _mail is null)
@@ -308,6 +353,10 @@ public sealed class NginxHost : IAsyncDisposable
                         _ = listen.UseHttps(new HttpsConnectionAdapterOptions
                         {
                             SslProtocols = binding.Protocols,
+                            // Host routing can select different trust roots on a shared TLS listener.
+                            // Enforce the selected policy before rewrite, including on reused connections.
+                            ClientCertificateMode = binding.RequestClientCertificate ? ClientCertificateMode.AllowCertificate : ClientCertificateMode.NoCertificate,
+                            ClientCertificateValidation = binding.RequestClientCertificate ? AcceptClientCertificate : null,
                             ServerCertificateSelector = (connection, sni) => SelectCertificate(connection?.LocalEndPoint, binding, sni),
                         });
                     }
@@ -361,8 +410,16 @@ public sealed class NginxHost : IAsyncDisposable
             ?? group.Servers.Select(s => s.Tls?.Certificates.FirstOrDefault()).FirstOrDefault(c => c is not null);
     }
 
+    private static bool AcceptClientCertificate(X509Certificate2 certificate, X509Chain? chain, System.Net.Security.SslPolicyErrors errors) => certificate.RawData.Length > 0;
+
     private async Task StopAppAsync(TimeSpan timeout)
     {
+        if (_holder?.Current.StreamHost is { } streamHost)
+        {
+            _holder.Current.StreamHost = null;
+            await streamHost.StopAsync(timeout);
+        }
+
         if (_mail is { } mail)
         {
             _mail = null;

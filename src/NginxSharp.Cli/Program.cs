@@ -1,4 +1,8 @@
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Systemd;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using NginxSharp.Cli;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Hosting;
@@ -50,7 +54,50 @@ if (cmd.Signal is { } signal)
     return await SignalAsync(options, signal);
 }
 
-return await RunAsync(options);
+return IsServiceProcess() ? await RunAsServiceAsync(options) : await RunAsync(options);
+
+static bool IsServiceProcess() =>
+    OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService() ||
+    OperatingSystem.IsLinux() && SystemdHelpers.IsSystemdService();
+
+static async Task<int> RunAsServiceAsync(StartupOptions options)
+{
+    HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+    {
+        ApplicationName = "nginxsharp",
+        ContentRootPath = options.Prefix,
+        Args = [],
+    });
+
+    if (OperatingSystem.IsWindows())
+    {
+        _ = builder.Services.AddWindowsService(serviceOptions => serviceOptions.ServiceName = "NginxSharp");
+    }
+
+    if (OperatingSystem.IsLinux())
+    {
+        _ = builder.Services.AddSystemd();
+    }
+
+    _ = builder.Services.AddSingleton(options);
+    _ = builder.Services.AddHostedService<NginxHostedService>();
+    using IHost host = builder.Build();
+    try
+    {
+        await host.RunAsync();
+        return 0;
+    }
+    catch (ConfigException ex)
+    {
+        Console.Error.WriteLine($"nginxsharp: [emerg] {ex.Message}");
+        return 1;
+    }
+    catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Net.Sockets.SocketException)
+    {
+        Console.Error.WriteLine($"nginxsharp: [emerg] bind() failed ({ex.Message})");
+        return 1;
+    }
+}
 
 static string DefaultPrefix() => Environment.GetEnvironmentVariable("NGINXSHARP_PREFIX") is { Length: > 0 } env
     ? env

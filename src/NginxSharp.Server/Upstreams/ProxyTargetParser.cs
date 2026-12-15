@@ -13,6 +13,17 @@ public sealed class UpstreamResolver(IReadOnlyDictionary<string, UpstreamGroup> 
 
     public IEnumerable<UpstreamGroup> All => named.Values.Concat(_implicit.Values);
 
+    /// <summary>Parses a gRPC target, mapping grpc/grpcs transport schemes to HTTP/2 HTTP/HTTPS.</summary>
+    public (ProxyTarget? Target, string? Error) ParseGrpc(string url)
+    {
+        string translated = url.StartsWith("grpc://", StringComparison.OrdinalIgnoreCase)
+            ? "http://" + url[7..]
+            : url.StartsWith("grpcs://", StringComparison.OrdinalIgnoreCase)
+                ? "https://" + url[8..]
+                : url;
+        return Parse(translated);
+    }
+
     /// <returns>The parsed target, or an error message.</returns>
     public (ProxyTarget? Target, string? Error) Parse(string url)
     {

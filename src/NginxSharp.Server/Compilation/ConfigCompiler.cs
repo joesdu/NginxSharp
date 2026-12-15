@@ -48,7 +48,7 @@ public sealed partial class ConfigCompiler
     private RuntimeConfig Compile()
     {
         ConfigBlock root = _doc.Root;
-        foreach (string name in (string[])["http", "events", "mail"])
+        foreach (string name in (string[])["http", "events", "mail", "stream"])
         {
             if (root.All(name).Skip(1).FirstOrDefault() is { } dup)
             {
@@ -64,9 +64,11 @@ public sealed partial class ConfigCompiler
         _accessLogs = new AccessLogManager(_options.OpenLogs);
         IReadOnlyList<Mail.MailSettings> mail;
         HttpConfig? http;
+        StreamConfig? stream;
         try
         {
             http = root.First("http") is { } httpDirective ? CompileHttp(httpDirective.Block!) : null;
+            stream = root.First("stream") is { } streamDirective ? CompileStream(streamDirective) : null;
             mail = root.First("mail") is { } m ? CompileMail(m, http) : [];
             _upstreams ??= new UpstreamResolver(new Dictionary<string, UpstreamGroup>());
         }
@@ -84,6 +86,7 @@ public sealed partial class ConfigCompiler
             ErrorLogs = errorLogs,
             ShutdownTimeout = shutdown,
             Http = http,
+            Stream = stream,
             MailServers = mail,
             AccessLogs = _accessLogs,
             Upstreams = _upstreams,
@@ -154,7 +157,9 @@ public sealed partial class ConfigCompiler
         }
 
         CompileRateZones(block);
+        CompileConnectionZones(block);
         CompileProxyCaches(scope);
+        _ = ParseProxyBuffers(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
         foreach (Directive lf in block.All("log_format"))
         {
@@ -299,7 +304,61 @@ public sealed partial class ConfigCompiler
         return new UpstreamGroup(u.Args[0], peers, balancer, hashKey, consistent, randomTwo)
         {
             Keepalive = block.Last("keepalive") is { } ka ? NginxValues.ParseInt(ka) : 0,
+            HealthCheck = ParseHealthCheck(block),
         };
+    }
+
+    private static HealthCheckSettings? ParseHealthCheck(ConfigBlock block)
+    {
+        Directive? directive = block.Last("health_check");
+        if (directive is null)
+        {
+            return null;
+        }
+
+        TimeSpan interval = TimeSpan.FromSeconds(5);
+        TimeSpan timeout = TimeSpan.FromSeconds(1);
+        string uri = "/";
+        int status = 200;
+        HashSet<string> seen = [];
+        foreach (string arg in directive.Args)
+        {
+            int equals = arg.IndexOf('=');
+            if (equals <= 0 || !seen.Add(arg[..equals]))
+            {
+                throw ConfigException.InvalidValue(directive, arg);
+            }
+
+            string value = arg[(equals + 1)..];
+            switch (arg[..equals])
+            {
+                case "interval" when NginxValues.TryParseTime(value, out TimeSpan period) && period.TotalMilliseconds is >= 1 and <= int.MaxValue:
+                    interval = period;
+                    break;
+                case "timeout" when NginxValues.TryParseTime(value, out TimeSpan duration) && duration.TotalMilliseconds is >= 1 and <= int.MaxValue:
+                    timeout = duration;
+                    break;
+                case "uri" when value.StartsWith('/') && value.Length <= 2048 && value.All(c => c is > ' ' and <= '~' and not '#' and not '\\'):
+                    uri = value;
+                    break;
+                case "status" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int code) && code is >= 100 and <= 599:
+                    status = code;
+                    break;
+                default:
+                    throw ConfigException.InvalidValue(directive, arg);
+            }
+        }
+
+        foreach (Directive peer in block.All("server"))
+        {
+            (string host, _) = ParseHostPort(peer, peer.Args[0], 80);
+            if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
+            {
+                throw ConfigException.InvalidValue(peer, host);
+            }
+        }
+
+        return new HealthCheckSettings(interval, timeout, uri, status);
     }
 
     private static (string Host, int Port) ParseHostPort(Directive d, string value, int defaultPort)
@@ -568,7 +627,73 @@ public sealed partial class ConfigCompiler
 #pragma warning restore SYSLIB0039, CA5397
         }
 
-        return new TlsSettings([.. loaded], protocols == SslProtocols.None ? SslProtocols.Tls12 | SslProtocols.Tls13 : protocols);
+        ClientCertificatePolicy clientPolicy = scope.String("ssl_verify_client") switch
+        {
+            null or "off" => ClientCertificatePolicy.Off,
+            "on" => ClientCertificatePolicy.Required,
+            "optional" => ClientCertificatePolicy.Optional,
+            "optional_no_ca" => ClientCertificatePolicy.OptionalNoCa,
+            var value => throw ConfigException.InvalidValue(scope.Get("ssl_verify_client")!, value),
+        };
+        X509Certificate2[] authorities = scope.Get("ssl_client_certificate") is { } clientCertificate
+            ? LoadClientAuthorities(clientCertificate)
+            : [];
+        if (clientPolicy is ClientCertificatePolicy.Required or ClientCertificatePolicy.Optional && authorities.Length == 0)
+        {
+            throw new ConfigException($"no \"ssl_client_certificate\" is defined for \"ssl_verify_client {scope.String("ssl_verify_client")}\"", server);
+        }
+
+        int verifyDepth = scope.Get("ssl_verify_depth") is { } depth
+            ? NginxValues.ParseInt(depth)
+            : 1;
+        if (verifyDepth < 0)
+        {
+            throw ConfigException.InvalidValue(scope.Get("ssl_verify_depth")!, scope.String("ssl_verify_depth")!);
+        }
+
+        return new TlsSettings([.. loaded], protocols == SslProtocols.None ? SslProtocols.Tls12 | SslProtocols.Tls13 : protocols)
+        {
+            ClientCertificate = clientPolicy,
+            ClientAuthorities = authorities,
+            ClientVerifyDepth = verifyDepth,
+        };
+    }
+
+    private X509Certificate2[] LoadClientAuthorities(Directive directive)
+    {
+        string path = _paths.ResolveConf(directive.Args[0]);
+        try
+        {
+            string text = File.ReadAllText(path);
+            const string begin = "-----BEGIN CERTIFICATE-----";
+            const string end = "-----END CERTIFICATE-----";
+            if (!text.Contains(begin, StringComparison.Ordinal))
+            {
+                return [X509CertificateLoader.LoadCertificateFromFile(path)];
+            }
+
+            List<X509Certificate2> certificates = [];
+            int offset = 0;
+            while (text.IndexOf(begin, offset, StringComparison.Ordinal) is int start && start >= 0)
+            {
+                int bodyStart = start + begin.Length;
+                int finish = text.IndexOf(end, bodyStart, StringComparison.Ordinal);
+                if (finish < 0)
+                {
+                    throw new CryptographicException("incomplete PEM certificate");
+                }
+
+                string base64 = new string(text[bodyStart..finish].Where(c => !char.IsWhiteSpace(c)).ToArray());
+                certificates.Add(X509CertificateLoader.LoadCertificate(Convert.FromBase64String(base64)));
+                offset = finish + end.Length;
+            }
+
+            return certificates.Count > 0 ? [.. certificates] : throw new CryptographicException("no certificate found");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or FormatException)
+        {
+            throw new ConfigException($"cannot load \"ssl_client_certificate\" \"{path}\" ({ex.Message})", directive);
+        }
     }
 
     private static X509Certificate2 LoadCertificate(Directive d, string certPath, string keyPath, string[] passwords)

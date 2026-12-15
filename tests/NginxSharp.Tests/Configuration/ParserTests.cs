@@ -105,6 +105,12 @@ public sealed class ParserTests
     [DataRow("http { gzip maybe; }", "invalid value \"maybe\" in \"gzip\" directive, it must be \"on\" or \"off\"")]
     [DataRow("pid a; pid b;", "\"pid\" directive is duplicate")]
     [DataRow("http { server { location / { location @x {} } } }", null)]
+    [DataRow("http { server { location / { grpc_pass grpc://127.0.0.1:9000; grpc_set_header x-test value; } } }", null)]
+    [DataRow("http { grpc_pass grpc://127.0.0.1:9000; }", "\"grpc_pass\" directive is not allowed here")]
+    [DataRow("http { server { location / { grpc_pass; } } }", "invalid number of arguments in \"grpc_pass\" directive")]
+    [DataRow("http { server { location / { grpc_set_header x; } } }", "invalid number of arguments in \"grpc_set_header\" directive")]
+    [DataRow("http { fastcgi_pass 127.0.0.1:9000; }", "\"fastcgi_pass\" directive is not allowed here")]
+    [DataRow("http { server { location / { fastcgi_param X value bad; } } }", null)]
     public void ValidatesDirectives(string text, string? message)
     {
         ConfigBlock root = ConfigLoader.ParseText(text);
@@ -119,12 +125,11 @@ public sealed class ParserTests
     }
 
     [TestMethod]
-    [DataRow("limit_conn concurrent 2;")]
-    [DataRow("auth_request /auth;")]
-    [DataRow("proxy_cache_background_update on;")]
+    [DataRow("http { auth_request /auth; }")]
+    [DataRow("http { proxy_cache_background_update on; }")]
     public void RejectsUnsupportedPoliciesInsteadOfIgnoringThem(string policy)
     {
-        ConfigBlock root = ConfigLoader.ParseText("http { " + policy + " }");
+        ConfigBlock root = ConfigLoader.ParseText(policy);
         ConfigException error = Assert.ThrowsExactly<ConfigException>(() => ConfigValidator.Validate(root, []));
         Assert.Contains("cannot be safely ignored", error.Detail, StringComparison.Ordinal);
     }
@@ -132,7 +137,7 @@ public sealed class ParserTests
     [TestMethod]
     public void UnsupportedDirectivesProduceWarnings()
     {
-        ConfigBlock root = ConfigLoader.ParseText("http { limit_rate 1m; }");
+        ConfigBlock root = ConfigLoader.ParseText("http { gzip_static on; }");
         List<ConfigDiagnostic> diagnostics = [];
         ConfigValidator.Validate(root, diagnostics);
         ConfigDiagnostic warning = Assert.ContainsSingle(diagnostics);

@@ -32,6 +32,7 @@ NginxSharp.slnx
 │  │   ├─ Modules/                # rewrite / access / auth_basic / static / proxy / headers / gzip / log
 │  │   ├─ Upstreams/              # 负载均衡、被动健康检查
 │  │   ├─ Logging/                # error_log、access_log
+│  │   ├─ Mail/                   # POP3 / IMAP / SMTP 代理与 auth_http
 │  │   └─ Hosting/                # Kestrel 监听、TLS SNI、热重载、控制通道
 │  └─ NginxSharp.Cli/             # 可执行文件 nginxsharp（兼容 nginx 的命令行参数）
 ├─ tests/NginxSharp.Tests/        # MSTest：解析、匹配、变量、端到端 HTTP
@@ -132,6 +133,7 @@ Kestrel ──► Dispatcher
 - **热重载**：新配置先完整编译和校验，失败就保留旧配置并写日志。监听集合没变时，只原子替换 `RuntimeConfig`（证书也跟着生效）；监听集合变了，就新建 Kestrel 实例接管后再优雅关停旧实例。
 - **控制通道**：`-s reload|stop|quit|reopen` 先读 pid 文件，再通过命名管道 `nginxsharp-<pid>` 发命令。Windows 和 Linux 都能用（.NET 命名管道在 Unix 上基于 UDS）。Unix 上还额外响应 `SIGHUP`（reload）和 `SIGTERM`、`SIGQUIT`。
 - **日志**：`error_log` 格式与 nginx 一致（`2026/12/12 10:00:00 [error] 1234#0: *5 ...`），`access_log` 带缓冲写入，`reopen` 时重新打开文件（方便日志轮转）。
+- **服务生命周期**：CLI 在 Windows Service 或 systemd 环境中自动切换到 Generic Host 生命周期，并将 `NginxHost` 作为 `IHostedService` 托管；配置加载、pid 文件、命名管道控制和优雅停止仍走同一条 hosting 管线。直接在终端启动时保持现有控制台和 POSIX signal 行为。
 
 ## 8. 命令行（与 nginx 一致）
 
@@ -139,7 +141,11 @@ Kestrel ──► Dispatcher
 nginxsharp [-?hvVtTq] [-s signal] [-p prefix] [-e filename] [-c filename] [-g directives]
 ```
 
-## 9. 测试策略
+## 9. 兼容性边界
+
+实际支持级别、NoOp 指令、未实现模块和变量限制维护在 [`docs/COMPATIBILITY.md`](COMPATIBILITY.md)。架构文档只描述已存在的执行管线，不把兼容性接受误认为运行时实现。
+
+## 10. 测试策略
 
 - **单元测试**：Lexer、Parser、include、Schema 校验、继承规则、location 和 server_name 匹配（用 nginx 文档中的示例做对照）、变量求值、负载均衡算法。
 - **集成测试**：在随机端口启动真实 Kestrel，验证静态文件、`try_files`、`rewrite`、`return`、`error_page`、反向代理（启一个本地上游）、gzip、`add_header` 继承。

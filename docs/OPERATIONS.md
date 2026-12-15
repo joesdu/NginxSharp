@@ -14,9 +14,9 @@ nginxsharp -p C:\sites\example -c conf\nginxsharp.conf
 
 ### JSON 和 JSONC 配置
 
-需要注释时使用 `-c conf\nginx.jsonc`。`.jsonc` 允许 `//` 单行注释和 `/* ... */` 块注释，`.json` 保持严格格式。两种格式均不允许尾逗号。
+需要注释时使用 `-c conf\nginxsharp.jsonc`。`.jsonc` 允许 `//` 单行注释和 `/* ... */` 块注释，`.json` 保持严格格式。两种格式均不允许尾逗号。
 
-在仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json -t`，去掉 `-t` 启动示例。访问 `http://127.0.0.1:8080/health` 返回 `ok`，首页使用 `html/index.html`。重载时沿用 `-p . -c conf\nginx.json -s reload`。
+在仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginxsharp.json -t`，去掉 `-t` 启动示例。访问 `http://127.0.0.1:8080/health` 返回 `ok`，首页使用 `html/index.html`。重载时沿用 `-p . -c conf\nginxsharp.json -s reload`。
 
 - 主文件与每个 `include` 按扩展名独立选择格式，`.json` 和 `.jsonc` 不区分大小写。其他文件默认使用 nginx 语法。`-g` 仍使用 nginx 指令，`-T` 按加载顺序显示各文件原文（含注释）。
 - 键是指令名，字符串为一个完整参数，不按空格拆分。数字保留文本形式，布尔值映射到 `on` / `off`，多个参数使用数组，无参指令用 `[]`。
@@ -49,6 +49,50 @@ nginxsharp -p C:\sites\example -s reopen
 ```
 
 `stop` 立即停止，`quit` 等待请求优雅结束，`reopen` 重新打开日志文件。运行进程会在配置指定的位置写入 pid 文件，并通过 `nginxsharp-<pid>` 命名管道接收控制命令。请确保发送信号时使用同一个 prefix 和配置文件。
+
+### 3.1 Windows Service
+
+服务进程由 Windows Service Control Manager 启动时会自动使用 Windows Service 生命周期；直接在 PowerShell 中运行 `nginxsharp` 仍是普通控制台进程。先用目标 prefix 检查配置，再注册服务：
+
+```powershell
+nginxsharp.exe -p C:\sites\example -t
+New-Service -Name NginxSharp -DisplayName NginxSharp -BinaryPathName '"C:\nginxsharp\nginxsharp.exe" -p C:\sites\example' -StartupType Automatic
+Start-Service NginxSharp
+```
+
+服务停止会等待当前请求完成；配置重载仍使用同一个 prefix 和配置文件：`nginxsharp.exe -p C:\sites\example -s reload`。删除服务前先执行 `Stop-Service NginxSharp`，再执行 `sc.exe delete NginxSharp`。服务账号必须能读取配置、证书和静态文件，并能写入 `pid` 与日志目录。
+
+### 3.2 systemd
+
+将以下单元保存为 `/etc/systemd/system/nginxsharp.service`，按部署目录调整 `ExecStart` 和 `WorkingDirectory`：
+
+```ini
+[Unit]
+Description=NginxSharp web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/opt/nginxsharp/nginxsharp -p /etc/nginxsharp
+ExecReload=/opt/nginxsharp/nginxsharp -p /etc/nginxsharp -s reload
+WorkingDirectory=/etc/nginxsharp
+Restart=on-failure
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+/opt/nginxsharp/nginxsharp -p /etc/nginxsharp -t
+sudo systemctl daemon-reload
+sudo systemctl enable --now nginxsharp.service
+sudo systemctl reload nginxsharp.service
+sudo systemctl stop nginxsharp.service
+```
+
+systemd 启动时 NginxSharp 自动使用 systemd 生命周期并以优雅方式停止；日志仍由 `error_log` 控制，`journalctl -u nginxsharp.service` 可查看服务标准输出和错误。服务用户必须能读取配置、证书和静态文件，并能写入 `pid` 与日志目录。
 
 ## 4. 常用配置
 
@@ -87,6 +131,23 @@ location /api/ {
 
 执行 `nginxsharp -t` 检查后重载，用 `curl -I http://localhost/` 查看响应头。
 
+### 响应体过滤
+
+`sub_filter` 和安全 SSI `echo` 的配置、编码行为和 8 MiB 输入上限见 [`FILTERS.md`](FILTERS.md)。例如：
+
+```nginx
+server {
+    listen 8080;
+    root html;
+    sub_filter "http://old.example/" "https://new.example/";
+    sub_filter_once on;
+    sub_filter_types text/html;
+    location / { ssi on; }
+}
+```
+
+修改后先执行 `nginxsharp -p C:\sites\example -t`，确认通过后再执行 `nginxsharp -p C:\sites\example -s reload`。SSI 不会执行命令或读取文件。
+
 ## 5. TLS
 
 使用 PEM 证书和私钥：
@@ -113,6 +174,38 @@ server {
 - 日志轮转：轮转文件后执行 `-s reopen`，避免继续写入旧文件句柄。
 
 默认端口测试建议使用 `8080` 等高位端口；本机配置了系统代理时，测试 HTTP 客户端必须关闭代理（`UseProxy = false`）。
+
+### 访问限流、状态和 mTLS
+
+连接数和响应速率限制使用进程内状态，重载后会清空：
+
+```nginx
+http {
+    limit_conn_zone $binary_remote_addr zone=per_ip:10m;
+    server {
+        listen 8080;
+        limit_conn per_ip 20;
+        limit_conn_status 429;
+        limit_rate 512k;
+        location = /nginx_status { stub_status; }
+    }
+}
+```
+
+mTLS 需要在 TLS server 中配置受信任 CA：
+
+```nginx
+server {
+    listen 8443 ssl;
+    ssl_certificate server.crt;
+    ssl_certificate_key server.key;
+    ssl_client_certificate clients-ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+}
+```
+
+先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。`stub_status` 是 nginx 风格文本输出，不是 Prometheus 指标；证书吊销检查和跨重载限流状态尚未实现。
 
 ## 7. 边缘代理隔离验收（自 v0.1.1 起）
 
@@ -152,8 +245,29 @@ http {
 - 上例按 PROXY 声明地址限流。若该地址是 CDN 节点，不能据此区分用户。仅在独立核验 CDN 来源、可信上游确保覆盖客户端头后，才可改用 `real_ip_header CF-Connecting-IP`。`real_ip_recursive on` 适用于可信转发链。`geo` 支持 IPv4/IPv6 CIDR、default 和 include；不支持完整 ranges 语法。
 - 限流在 rewrite 后、访问控制前执行；`return` 提前结束的请求不会进入限流。可先用 `limit_req_dry_run on` 和 `$limit_req_status` 观察。区域为进程内状态，不跨重载共享。
 - `proxy_cache_path` 仅以路径标识内存区，支持 `keys_zone`、`max_size`、`inactive`。支持 `proxy_cache zone|off`、`proxy_cache_valid [200] 时间`、键和绕过条件。仅用于公开、定长的 GET 200 响应，每区上限 64 MiB / 4096 条，每响应 1 MiB；不提供磁盘缓存，重载清空。登录、用户数据及流式业务应显式关闭缓存。
-- 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。响应缓冲使用 64 KiB 内存阈值，暂存至 1 MiB 后转流式；SSE 和 `X-Accel-Buffering: no` 直接流式。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size` 并预留临时目录空间，关闭缓冲时不要依赖请求重放。缓冲开关不表示全部 nginx 临时文件参数已实现。
+- 单独测试普通上传、超限、断连清理、长连接首字节和上游超时。HTTP/1.0 上游遇到未知长度上传时仍须缓冲。请明确配置 `client_max_body_size`，关闭请求缓冲时不要依赖请求重放。响应缓冲设置不影响上传。
 - 使用独立 `nginxsharp.service`，不要停用 `nginx.service`。`error_log stderr notice` 配合 systemd 的 journal 输出；为 fail2ban 单独检查 `journalmatch = _SYSTEMD_UNIT=nginxsharp.service` 和实际日志格式，或单独配置文件日志。先离线核对匹配结果和被识别的 IP，禁止在代理地址被当成用户时启用封禁。核对 Xray 单元依赖、证书权限、配置重载和回滚后再计划切流。
+
+### 代理响应缓冲与临时文件
+
+保存为 `conf/buffers.conf`，用 `nginxsharp -p <prefix> -c conf/buffers.conf -t` 校验：
+
+```nginx
+events {}
+http {
+    proxy_buffers 4 8k;
+    proxy_max_temp_file_size 256k;
+    proxy_temp_path run/proxy-temp;
+    server {
+        listen 127.0.0.1:18080;
+        location / { proxy_pass http://127.0.0.1:18081; }
+    }
+}
+```
+
+- `http`、`server`、`location` 中最近一层的 `proxy_buffers 数量 大小`（数量至少 2，取乘积）或 `proxy_buffer_size 大小` 设置响应体内存阈值；同层优先使用前者。默认和上限均为 64 KiB，不控制响应头大小。
+- 超过阈值时，整个响应前缀移入临时文件。`proxy_max_temp_file_size` 限制此前缀，默认和上限均为 1 MiB；设为 `0` 时只缓冲到内存阈值，不写临时文件。达到上限后先发出已缓冲的字节，再流式转发剩余内容，不截断响应。`proxy_buffering off`、SSE 和 `X-Accel-Buffering: no` 直接流式转发。
+- `proxy_temp_path` 默认为系统临时目录；相对路径按 prefix 解析，不支持变量及目录层级参数。首次落盘才创建目录，`-t` 不检查写权限。请使用非站点目录并限制访问；无法落盘且尚未发送响应头时返回 502。临时文件在前缀转发结束或失败时删除，不能作为缓存复用。
 
 ## 邮件代理（自 v0.1.3 起）
 
@@ -219,4 +333,4 @@ artifacts/publish-aot/nginxsharp.exe -v
 artifacts/publish-aot/nginxsharp.exe -p artifacts/publish-aot -t
 ```
 
-发布目录包含 `nginxsharp`、`conf` 和 `html`。部署前复制一个独立 prefix，使用 `-t` 检查目标配置，再由服务管理器或进程监控器启动可执行文件。当前项目尚未提供 Windows Service/systemd 安装器。
+发布目录包含 `nginxsharp`、`conf` 和 `html`。部署前复制一个独立 prefix，使用 `-t` 检查目标配置，再按本节示例交给 Windows Service 或 systemd 启动。项目提供服务生命周期集成，但不替代服务管理器本身的安装、权限和升级策略。

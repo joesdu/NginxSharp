@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Model;
 using NginxSharp.Server.Modules;
 using NginxSharp.Server.Modules.Access;
 using NginxSharp.Server.Modules.Proxy;
+using NginxSharp.Server.Modules.Grpc;
 using NginxSharp.Server.Modules.Rewrite;
 using NginxSharp.Server.Modules.StaticFiles;
 using NginxSharp.Server.Routing;
@@ -31,6 +33,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
     {
         RuntimeConfig config = holder.Current;
         var ctx = new RequestContext(http, config) { Method = http.Request.Method };
+        StatusMetrics.BeginRequest();
         var body = new ResponseBodyStream(http.Response.Body, ctx);
         http.Response.Body = body;
         ctx.Body = body;
@@ -71,6 +74,12 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             (ServerConfig? server, System.Text.RegularExpressions.Match? match, Util.PcreRegex? regex) = group.Find(ctx.RequestHost);
             ctx.Server = server;
             ctx.Location = server.DefaultLocation;
+            if (!ClientCertificateAllowed(http, server))
+            {
+                await SafeSpecialAsync(ctx, 495);
+                return;
+            }
+
             ctx.Location.RealIp?.Apply(ctx);
             if (match is not null)
             {
@@ -126,8 +135,28 @@ public sealed class RequestDispatcher(ConfigHolder holder)
                 ctx.Status = 499;
             }
 
+            ctx.ConnectionLease?.Dispose();
+            ctx.ConnectionLease = null;
             WriteAccessLog(ctx);
+            StatusMetrics.EndRequest();
         }
+    }
+
+    private static bool ClientCertificateAllowed(HttpContext http, ServerConfig server)
+    {
+        TlsSettings? tls = server.Tls;
+        if (tls is null || tls.ClientCertificate == ClientCertificatePolicy.Off)
+        {
+            return true;
+        }
+
+        X509Certificate2? certificate = http.Connection.ClientCertificate;
+        if (certificate is null)
+        {
+            return tls.ClientCertificate is ClientCertificatePolicy.Optional or ClientCertificatePolicy.OptionalNoCa;
+        }
+
+        return tls.ValidateClientCertificate(certificate);
     }
 
     private async Task DriveAsync(RequestContext ctx, PhaseResult result)
@@ -277,6 +306,11 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return new Finish(limits.Status);
         }
 
+        if (ctx.LimitConnStatus is null && ctx.Location.ConnectionLimit is { } connections && !connections.TryAcquire(ctx))
+        {
+            return new Finish(connections.Status);
+        }
+
         int access = AccessModule.Check(ctx);
         if (access != 0)
         {
@@ -292,9 +326,33 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             }
         }
 
+        if (ctx.Location.StubStatus)
+        {
+            return await StubStatusAsync(ctx);
+        }
+
+        if (ctx.Location.Grpc is { } grpc)
+        {
+            return await GrpcHandler.HandleAsync(ctx, grpc);
+        }
+
         return ctx.Location.Proxy is { } proxy
             ? await ProxyCacheHandler.HandleAsync(ctx, proxy)
             : await StaticFileHandler.HandleAsync(ctx);
+    }
+
+    private static async Task<PhaseResult> StubStatusAsync(RequestContext ctx)
+    {
+        byte[] body = System.Text.Encoding.ASCII.GetBytes(StatusMetrics.Render());
+        ctx.Status = ctx.Response.StatusCode = StatusCodes.Status200OK;
+        ctx.Response.ContentType = "text/plain";
+        ctx.Response.ContentLength = body.Length;
+        if (ctx.Method != "HEAD")
+        {
+            await ctx.Response.Body.WriteAsync(body, ctx.Http.RequestAborted);
+        }
+
+        return Handled.Instance;
     }
 
     private static PhaseResult TryFiles(RequestContext ctx, TryFilesRule rule)

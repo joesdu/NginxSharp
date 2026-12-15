@@ -5,9 +5,9 @@
 
 NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-style configuration. It is intended for environments where native nginx cannot be installed, for pure-.NET deployments, and for reusing existing `nginx.conf` files on Windows or Linux.
 
-> This is an early development release (0.1.3). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/ROADMAP.md`.
+> This is an early development release (0.1.4). Cleartext HTTP/2 prior knowledge is supported; HTTP/3 requires TLS, QUIC, and platform support. It is not a drop-in replacement for nginx. Compatibility is defined by the covered tests and `docs/COMPATIBILITY.md`.
 
-[中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Roadmap](docs/ROADMAP.md)
+[中文 README](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations manual](docs/OPERATIONS.md) · [Compatibility matrix](docs/COMPATIBILITY.md) · [Roadmap](docs/ROADMAP.md)
 
 ## Features
 
@@ -16,11 +16,11 @@ NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-s
 - Static files with `root`, `alias`, `index`, `try_files`, autoindex, and cache-related headers
 - `rewrite`, `return`, `set`, `if`, `error_page`, and internal redirects
 - `allow`/`deny`, `auth_basic`, header filters, gzip, charset, and request-size limits
-- `proxy_pass`, forwarded headers, timeouts, retries, WebSocket, and upstream load balancing
-- TLS/SNI, HTTP/2, multiple listeners, reloads, logging, and a named-pipe control channel
+- `proxy_pass`, forwarded headers, timeouts, retries, WebSocket, upstream load balancing, and bounded gRPC forwarding
+- TLS/SNI, HTTP/2, multiple listeners, reloads, mTLS, `limit_conn`/`limit_rate`, `stub_status`, stream TCP/UDP, logging, and a named-pipe control channel
 - Unit tests and real Kestrel integration tests
 
-Unknown directives and unsupported critical policies such as `auth_request`, `limit_conn` and some cache options fail configuration testing. Other compatibility directives may only warn or have no effect. Passing `-t` does not establish production parity. See the [operations manual](docs/OPERATIONS.md).
+Unknown directives and unsupported critical policies such as `auth_request`, `stream`, FastCGI, and some cache options fail configuration testing. Other compatibility directives may only warn or have no effect. Passing `-t` does not establish production parity. See the [operations manual](docs/OPERATIONS.md).
 
 ## Quick start
 
@@ -50,9 +50,9 @@ You can also pass `-r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size`
 
 ### JSON and JSONC configuration
 
-For comments, use the [annotated JSONC example](conf/nginx.jsonc) with `-c conf\nginx.jsonc`.
+For comments, use the [annotated JSONC example](conf/nginxsharp.jsonc) with `-c conf\nginxsharp.jsonc`.
 
-From the repository root, run `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json` and visit `http://127.0.0.1:8080/health`. See the [JSON example](conf/nginx.json) and [format guide](docs/OPERATIONS.md).
+From the repository root, run `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginxsharp.json` and visit `http://127.0.0.1:8080/health`. See the [JSON example](conf/nginxsharp.json) and [format guide](docs/OPERATIONS.md).
 
 ### Run the default site
 

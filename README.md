@@ -5,9 +5,9 @@
 
 NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法的 Web 服务器。它面向无法安装原生 nginx、需要纯 .NET 部署，或希望在 Windows 与 Linux 上复用现有 `nginx.conf` 的场景。
 
-> 当前版本为早期开发版本（0.1.3）。支持明文 HTTP/2 prior knowledge；HTTP/3 需要 TLS、QUIC 和目标平台支持。兼容性以测试覆盖和 `docs/ROADMAP.md` 为准，不承诺完全替代 nginx。
+> 当前版本为早期开发版本（0.1.4）。支持明文 HTTP/2 prior knowledge；HTTP/3 需要 TLS、QUIC 和目标平台支持。兼容性以测试覆盖和 `docs/COMPATIBILITY.md` 为准，不承诺完全替代 nginx。
 
-[English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [开发计划](docs/ROADMAP.md)
+[English README](README.en.md) · [架构设计](docs/ARCHITECTURE.md) · [操作说明](docs/OPERATIONS.md) · [兼容性矩阵](docs/COMPATIBILITY.md) · [开发计划](docs/ROADMAP.md)
 
 ## 特性
 
@@ -16,11 +16,11 @@ NginxSharp 是一个使用 .NET 11 和 C# 15 编写、兼容 nginx 配置语法�
 - 静态文件、`root`、`alias`、`index`、`try_files`、自动目录索引、缓存相关响应头
 - `rewrite`、`return`、`set`、`if`、`error_page` 和内部重定向
 - `allow`/`deny`、`auth_basic`、请求头过滤、gzip、字符集和请求体大小限制
-- `proxy_pass`、请求头转发、超时、重试、WebSocket 和 upstream 负载均衡
-- TLS/SNI、HTTP/2、多监听、热重载、日志和命名管道控制通道
+- `proxy_pass`、请求头转发、超时、重试、WebSocket、upstream 负载均衡和有限 gRPC 转发
+- TLS/SNI、HTTP/2、多监听、热重载、mTLS、`limit_conn`/`limit_rate`、`stub_status`、stream TCP/UDP、日志和命名管道控制通道
 - 单元测试与真实 Kestrel 集成测试
 
-未知指令和不支持的关键策略（如 `auth_request`、`limit_conn`、部分缓存策略）会使配置检查失败。其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。
+未知指令和不支持的关键策略（如 `auth_request`、`stream`、FastCGI 和部分缓存策略）会使配置检查失败。其他兼容指令可能仅告警或不生效。`-t` 成功不等于可直接接管生产流量，详见[操作说明](docs/OPERATIONS.md)。
 
 ## 快速开始
 
@@ -50,9 +50,9 @@ dotnet publish src/NginxSharp.Cli -c Release -p:PublishProfile=win-x64-aot -o ar
 
 ### JSON 和 JSONC 配置
 
-需要注释时，请使用[带注释的 JSONC 样例](conf/nginx.jsonc)，启动参数改为 `-c conf\nginx.jsonc`。
+需要注释时，请使用[带注释的 JSONC 样例](conf/nginxsharp.jsonc)，启动参数改为 `-c conf\nginxsharp.jsonc`。
 
-从仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginx.json`，访问 `http://127.0.0.1:8080/health`。参见 [JSON 样例](conf/nginx.json) 和 [配置规则](docs/OPERATIONS.md)。
+从仓库根目录运行 `dotnet run --project src\NginxSharp.Cli -- -p . -c conf\nginxsharp.json`，访问 `http://127.0.0.1:8080/health`。参见 [JSON 样例](conf/nginxsharp.json) 和 [配置规则](docs/OPERATIONS.md)。
 
 ### 启动默认站点
 

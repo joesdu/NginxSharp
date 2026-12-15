@@ -18,6 +18,7 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
 {
     private readonly Lock _lock = new();
     private int _active;
+    private int _healthy = 1;
 
     public string Host { get; } = host;
 
@@ -49,7 +50,7 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
 
     internal bool IsAvailable(long now, bool single)
     {
-        if (Down)
+        if (Down || Volatile.Read(ref _healthy) == 0)
         {
             return false;
         }
@@ -66,6 +67,8 @@ public sealed class UpstreamPeer(string host, int port, int weight, int maxFails
     }
 
     internal void Acquire() => _ = Interlocked.Increment(ref _active);
+
+    internal bool SetHealth(bool healthy) => Interlocked.Exchange(ref _healthy, healthy ? 1 : 0) != (healthy ? 1 : 0);
 
     /// <summary>Releases the peer and records the outcome (like <c>ngx_http_upstream_free_round_robin_peer</c>).</summary>
     public void Release(bool failed)
@@ -131,6 +134,8 @@ public sealed class UpstreamGroup
     public bool IsImplicit { get; }
 
     public int Keepalive { get; init; }
+
+    public HealthCheckSettings? HealthCheck { get; init; }
 
     public IReadOnlyList<UpstreamPeer> Peers => [.. _primary, .. _backup];
 

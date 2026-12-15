@@ -23,7 +23,7 @@ public static class NginxValues
             _ => 1,
         };
         string digits = multiplier == 1 ? value : value[..^1];
-        if (!long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long n))
+        if (!long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long n) || n > long.MaxValue / multiplier)
         {
             return false;
         }
@@ -85,6 +85,11 @@ public static class NginxValues
             }
 
             total += n * factor.Value;
+        }
+
+        if (total >= TimeSpan.MaxValue.TotalSeconds)
+        {
+            return false;
         }
 
         time = TimeSpan.FromSeconds(total);

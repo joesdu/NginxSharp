@@ -4,6 +4,7 @@ using NginxSharp.Configuration;
 using NginxSharp.Configuration.Syntax;
 using NginxSharp.Server.Logging;
 using NginxSharp.Server.Model;
+using NginxSharp.Server.Modules;
 using NginxSharp.Server.Modules.Proxy;
 using NginxSharp.Server.Modules.Rewrite;
 using NginxSharp.Server.Modules.StaticFiles;
@@ -151,10 +152,14 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             ErrorPages = ParseErrorPages(scope),
             RecursiveErrorPages = scope.Flag("recursive_error_pages", false),
             Internal = own.First("internal") is not null || (ifParent?.Internal ?? false),
+            StubStatus = ParseStubStatus(scope),
             Types = ResolveTypes(scope),
             DefaultType = scope.String("default_type") ?? "text/plain",
             ClientMaxBodySize = scope.Get("client_max_body_size") is { } cmbs ? NginxValues.ParseSize(cmbs) : 1024 * 1024,
             RateLimit = CompileRateLimit(scope),
+            ConnectionLimit = CompileConnectionLimit(scope),
+            LimitRate = ParseLimitRate(scope, "limit_rate"),
+            LimitRateAfter = ParseLimitRate(scope, "limit_rate_after"),
             RealIp = Modules.RealIp.RealIpSettings.Compile(scope),
             AccessRules = ParseAccessRules(scope.GetAll("allow", "deny")),
             AuthBasic = ParseAuthBasic(scope),
@@ -163,8 +168,10 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             AddHeaders = [.. scope.GetAll("add_header").Select(h => new HeaderRule(h.Args[0], ComplexValue.Parse(h.Args[1], _variables), h.Args.Count == 3 && (h.Args[2] == "always" ? true : throw ConfigException.InvalidValue(h, h.Args[2]))))],
             Expires = scope.Get("expires") is { } ex ? ParseExpires(ex) : null,
             Gzip = ParseGzip(scope),
+            ResponseFilters = ParseResponseFilters(scope),
             AccessLogs = ParseAccessLogs(scope),
             Proxy = ParseProxy(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
+            Grpc = ParseGrpc(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
             ProxyCache = ParseProxyCache(scope),
             ServerTokens = scope.String("server_tokens") ?? "on",
             Etag = scope.Flag("etag", true),
@@ -362,6 +369,16 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
         return new LimitExceptRule(methods, rules, auth);
     }
 
+    private static bool ParseStubStatus(Scope scope)
+    {
+        if (scope.Get("stub_status") is not { } directive)
+        {
+            return false;
+        }
+
+        return directive.Args.Count == 0 ? true : directive.Args[0] == "on" ? true : throw ConfigException.InvalidValue(directive, directive.Args[0]);
+    }
+
     private static ExpiresRule ParseExpires(Directive d)
     {
         var args = d.Args.ToList();
@@ -402,6 +419,36 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
         }
 
         return new ExpiresRule(modified ? ExpiresKind.Modified : ExpiresKind.Access, negative ? -time : time);
+    }
+
+    private ResponseFilterSettings ParseResponseFilters(Scope scope)
+    {
+        IReadOnlyList<Directive> rules = scope.GetAll("sub_filter");
+        if (rules.Count > ResponseBodyFilter.MaxRules)
+        {
+            throw new ConfigException($"too many \"sub_filter\" directives (maximum {ResponseBodyFilter.MaxRules})", rules[ResponseBodyFilter.MaxRules]);
+        }
+
+        SubFilterRule[] filters = rules.Select(d =>
+        {
+            if (d.Args[0].Length == 0 || d.Args[0].Length > ResponseBodyFilter.MaxRuleTextLength || d.Args[1].Length > ResponseBodyFilter.MaxRuleTextLength)
+            {
+                throw new ConfigException($"\"sub_filter\" arguments must be no more than {ResponseBodyFilter.MaxRuleTextLength} characters", d);
+            }
+
+            return new SubFilterRule(ComplexValue.Parse(d.Args[0], _variables), ComplexValue.Parse(d.Args[1], _variables));
+        }).ToArray();
+
+        IReadOnlyList<Directive> typeDirectives = scope.GetAll("sub_filter_types");
+        IEnumerable<string> types = typeDirectives.Count == 0 ? ["text/html"] : typeDirectives.SelectMany(d => d.Args);
+        string[] typeArray = types.ToArray();
+        if (typeArray.Length > ResponseBodyFilter.MaxTypes)
+        {
+            throw new ConfigException($"too many \"sub_filter_types\" values (maximum {ResponseBodyFilter.MaxTypes})", typeDirectives[0]);
+        }
+
+        var typeSet = new HashSet<string>(typeArray.Select(t => t.ToLowerInvariant()), StringComparer.OrdinalIgnoreCase);
+        return new ResponseFilterSettings(filters, scope.Flag("sub_filter_once", true), typeSet, typeSet.Contains("*"), scope.Flag("ssi", false));
     }
 
     private GzipSettings ParseGzip(Scope scope)
@@ -500,6 +547,7 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
 
     private ProxySettings? ParseProxy(Scope scope, ConfigBlock own, LocationKind kind, string pattern, LocationConfig? ifParent)
     {
+        (int bufferSize, int maxTempFileSize, string? tempPath) = ParseProxyBuffers(scope);
         Directive? pass = own.Last("proxy_pass");
         if (pass is null)
         {
@@ -574,6 +622,9 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             PassRequestBody = scope.Flag("proxy_pass_request_body", true),
             Buffering = scope.Flag("proxy_buffering", true),
             RequestBuffering = scope.Flag("proxy_request_buffering", true),
+            BufferSize = bufferSize,
+            MaxTempFileSize = maxTempFileSize,
+            TempPath = tempPath,
             ClientBodyTimeout = scope.Get("client_body_timeout") is { } bt ? NginxValues.ParseTime(bt) : TimeSpan.FromSeconds(60),
             IgnoreClientAbort = scope.Flag("proxy_ignore_client_abort", false),
             SslVerify = scope.Flag("proxy_ssl_verify", false),
@@ -582,6 +633,62 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             LocationKind = kind,
             LocationPrefix = prefix,
         };
+    }
+
+    private (int Memory, int MaxFile, string? Path) ParseProxyBuffers(Scope scope)
+    {
+        // One spool rather than nginx's pool: the nearest scope sets the threshold, with the pool taking precedence.
+        int memory = ProxySettings.MemoryLimit;
+        int? poolSize = null;
+        foreach (Directive d in scope.GetAll("proxy_buffer_size", "proxy_buffers"))
+        {
+            bool pool = d.Name == "proxy_buffers";
+            int count = pool ? NginxValues.ParseInt(d) : 1;
+            long size = NginxValues.ParseSize(d, pool ? 1 : 0);
+            if (pool && (count < 2 || !d.Args[0].All(char.IsAsciiDigit)))
+            {
+                throw ConfigException.InvalidValue(d, d.Args[0]);
+            }
+
+            if (size == 0 || size > long.MaxValue / count)
+            {
+                throw ConfigException.InvalidValue(d, d.Args[^1]);
+            }
+
+            int threshold = (int)Math.Min(count * size, ProxySettings.MemoryLimit);
+            if (pool)
+            {
+                poolSize = threshold;
+            }
+            else
+            {
+                memory = threshold;
+            }
+        }
+
+        int maxFile = scope.Get("proxy_max_temp_file_size") is { } limit
+            ? (int)Math.Min(NginxValues.ParseSize(limit), ProxySettings.PrefixLimit)
+            : ProxySettings.PrefixLimit;
+        string? path = null;
+        if (scope.Get("proxy_temp_path") is { } temp)
+        {
+            string value = temp.Args[0];
+            if (string.IsNullOrWhiteSpace(value) || value.Contains('$') || value.Any(char.IsControl))
+            {
+                throw ConfigException.InvalidValue(temp, value);
+            }
+
+            try
+            {
+                path = _paths.Resolve(value);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw ConfigException.InvalidValue(temp, value);
+            }
+        }
+
+        return (poolSize ?? memory, maxFile, path);
     }
 
     private List<ProxyRedirectRule>? ParseProxyRedirects(Scope scope, ProxyTarget? target, string locationPrefix)
