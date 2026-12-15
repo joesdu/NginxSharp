@@ -143,8 +143,7 @@ public sealed class NginxHost : IAsyncDisposable
             return left is null && right is null;
         }
 
-        return left.Servers.Select(s => (s.Listen.Key, s.ProxyPass.Host, s.ProxyPass.Port))
-            .SequenceEqual(right.Servers.Select(s => (s.Listen.Key, s.ProxyPass.Host, s.ProxyPass.Port)));
+        return left.Servers.Select(s => s.Listen).SequenceEqual(right.Servers.Select(s => s.Listen));
     }
 
     private static void StartHealthChecks(RuntimeConfig config)

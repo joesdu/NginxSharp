@@ -149,6 +149,8 @@ public sealed class LocationConfig
 
     public GrpcSettings? Grpc { get; init; }
 
+    internal CgiSettings? Cgi { get; init; }
+
     internal Modules.Proxy.ProxyCacheSettings? ProxyCache { get; init; }
 
     public string ServerTokens { get; init; } = "on";

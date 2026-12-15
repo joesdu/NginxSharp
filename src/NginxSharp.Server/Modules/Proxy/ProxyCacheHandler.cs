@@ -50,12 +50,40 @@ internal static class ProxyCacheHandler
         string key = BuildKey(ctx, proxy, target, cache);
         if (cache.Zone.Get(key) is { } hit)
         {
-            ctx.SetVariable(Status, "HIT");
             return ReplayAsync(ctx, hit);
         }
 
         ctx.SetVariable(Status, "MISS");
-        return CaptureAsync(ctx, proxy, cache, key);
+        return cache.CacheLock ? LockedMissAsync(ctx, proxy, cache, key) : CaptureAsync(ctx, proxy, cache, key);
+    }
+
+    private static async Task<PhaseResult> LockedMissAsync(RequestContext ctx, ProxySettings proxy, ProxyCacheSettings cache, string key)
+    {
+        CancellationToken token = ctx.Http.RequestAborted;
+        if (!await cache.Zone.TryLockAsync(key, cache.LockTimeout, token))
+        {
+            // Timeout or saturation: proxy independently without publishing a competing response.
+            token.ThrowIfCancellationRequested();
+            return await ProxyHandler.HandleAsync(ctx, proxy);
+        }
+
+        CachedResponse? hit;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            // Only the normal cache admission path can make a response visible to waiters.
+            hit = cache.Zone.Get(key);
+            if (hit is null)
+            {
+                return await CaptureAsync(ctx, proxy, cache, key);
+            }
+        }
+        finally
+        {
+            cache.Zone.Unlock(key);
+        }
+
+        return await ReplayAsync(ctx, hit);
     }
 
     private static bool UnsafeHeader(string name) => Sensitive.Contains(name) || name.StartsWith("If-", StringComparison.OrdinalIgnoreCase);
@@ -88,6 +116,7 @@ internal static class ProxyCacheHandler
 
     private static async Task<PhaseResult> ReplayAsync(RequestContext ctx, CachedResponse hit)
     {
+        ctx.SetVariable(Status, "HIT");
         ctx.Status = ctx.Response.StatusCode = 200;
         foreach (KeyValuePair<string, StringValues> header in hit.Headers)
         {

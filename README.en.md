@@ -20,7 +20,7 @@ NginxSharp is a web server written in .NET 11 and C# 15 that understands nginx-s
 - TLS/SNI, HTTP/2, multiple listeners, reloads, mTLS, `limit_conn`/`limit_rate`, `stub_status`, stream TCP/UDP, logging, and a named-pipe control channel
 - Unit tests and real Kestrel integration tests
 
-Unknown directives and unsupported critical policies such as `auth_request`, `stream`, FastCGI, and some cache options fail configuration testing. Other compatibility directives may only warn or have no effect. Passing `-t` does not establish production parity. See the [operations manual](docs/OPERATIONS.md).
+`http` and `stream` support separate named `upstream` groups. FastCGI, uWSGI and layer 4 proxying support limited subsets. Unknown directives and unsupported critical policies such as `auth_request`, `scgi_pass` and some cache options fail configuration testing. Other compatibility directives may only warn or have no effect. Passing `-t` does not establish production parity. See the [operations manual](docs/OPERATIONS.md).
 
 ## Quick start
 

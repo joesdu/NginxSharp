@@ -161,6 +161,7 @@ public sealed partial class ConfigCompiler
         CompileConnectionZones(block);
         _ = CompileRateLimit(scope);
         _ = CompileConnectionLimit(scope);
+        ValidateCgi(block);
         CompileProxyCaches(scope);
         _ = ParseProxyBuffers(scope);
         _logFormats["combined"] = new LogFormat("combined", LogEscape.Default, ComplexValue.Parse(LogFormat.CombinedFormat, _variables));
@@ -227,7 +228,7 @@ public sealed partial class ConfigCompiler
         };
     }
 
-    private UpstreamGroup CompileUpstream(Directive u)
+    private UpstreamGroup CompileUpstream(Directive u, bool stream = false)
     {
         ConfigBlock block = u.Block!;
         BalancerKind balancer = BalancerKind.RoundRobin;
@@ -259,7 +260,7 @@ public sealed partial class ConfigCompiler
         List<UpstreamPeer> peers = [];
         foreach (Directive d in block.All("server"))
         {
-            (string? host, int port) = ParseHostPort(d, d.Args[0], 80);
+            (string host, int port) = stream ? ParseStreamEndpoint(d) : ParseHostPort(d, d.Args[0], 80);
             int weight = 1, maxFails = 1;
             var failTimeout = TimeSpan.FromSeconds(10);
             bool backup = false, down = false;
@@ -279,7 +280,7 @@ public sealed partial class ConfigCompiler
                     case "fail_timeout" when NginxValues.TryParseTime(value, out TimeSpan ft):
                         failTimeout = ft;
                         break;
-                    case "backup":
+                    case "backup" when eq < 0:
                         if (balancer is BalancerKind.Hash or BalancerKind.IpHash or BalancerKind.Random)
                         {
                             throw new ConfigException("balancing method does not support parameter \"backup\"", d);
@@ -287,10 +288,10 @@ public sealed partial class ConfigCompiler
 
                         backup = true;
                         break;
-                    case "down":
+                    case "down" when eq < 0:
                         down = true;
                         break;
-                    case "max_conns" or "resolve" or "slow_start" or "service" or "route" or "drain":
+                    case "max_conns" or "resolve" or "slow_start" or "service" or "route" or "drain" when !stream:
                         Warn($"parameter \"{key}\" of \"server\" directive is not supported and ignored", d);
                         break;
                     default:

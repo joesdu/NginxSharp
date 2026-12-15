@@ -3,6 +3,7 @@ using System.Net;
 using NginxSharp.Configuration;
 using NginxSharp.Configuration.Syntax;
 using NginxSharp.Server.Model;
+using NginxSharp.Server.Upstreams;
 
 namespace NginxSharp.Server.Compilation;
 
@@ -11,6 +12,21 @@ public sealed partial class ConfigCompiler
     private StreamConfig CompileStream(Directive stream)
     {
         ConfigBlock block = stream.Block!;
+        Dictionary<string, UpstreamGroup> upstreams = new(StringComparer.OrdinalIgnoreCase);
+        foreach (Directive upstream in block.All("upstream"))
+        {
+            string name = upstream.Args[0];
+            if (name.Length == 0 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+            {
+                throw ConfigException.InvalidValue(upstream, name);
+            }
+
+            if (!upstreams.TryAdd(name, CompileUpstream(upstream, stream: true)))
+            {
+                throw new ConfigException($"duplicate upstream \"{upstream.Args[0]}\"", upstream);
+            }
+        }
+
         List<StreamServerConfig> servers = [];
         foreach (Directive server in block.All("server"))
         {
@@ -26,7 +42,7 @@ public sealed partial class ConfigCompiler
                 throw new ConfigException("no \"proxy_pass\" is defined for stream server", server);
             }
 
-            StreamProxyTarget target = ParseStreamTarget(proxy);
+            StreamProxyTarget target = ParseStreamTarget(proxy, upstreams);
             foreach (Directive listen in listens)
             {
                 StreamListenOptions options = ParseStreamListen(listen);
@@ -65,20 +81,33 @@ public sealed partial class ConfigCompiler
         return new StreamListenOptions(address, port, protocol);
     }
 
-    private static StreamProxyTarget ParseStreamTarget(Directive directive)
+    private static StreamProxyTarget ParseStreamTarget(Directive directive, IReadOnlyDictionary<string, UpstreamGroup> upstreams)
     {
-        if (directive.Args[0].Contains("$", StringComparison.Ordinal) || directive.Args[0].Contains("://", StringComparison.Ordinal))
+        string value = directive.Args[0];
+        if (value.Contains("$", StringComparison.Ordinal) || value.Contains("://", StringComparison.Ordinal))
         {
-            throw new ConfigException("stream proxy_pass requires a fixed host and port", directive);
+            throw new ConfigException("stream proxy_pass requires a fixed host and port or an upstream group", directive);
         }
 
-        (string host, int port) = ParseStreamHostPort(directive, directive.Args[0]);
-        if (host is "*" or "" || (!IPAddress.TryParse(host, out _) && Uri.CheckHostName(host) == UriHostNameType.Unknown))
+        if (upstreams.TryGetValue(value, out UpstreamGroup? upstream))
         {
-            throw ConfigException.InvalidValue(directive, directive.Args[0]);
+            return new StreamProxyTarget(value, 0) { Upstream = upstream };
         }
 
+        (string host, int port) = ParseStreamEndpoint(directive);
         return new StreamProxyTarget(host, port);
+    }
+
+    private static (string Host, int Port) ParseStreamEndpoint(Directive directive)
+    {
+        string value = directive.Args[0];
+        (string host, int port) = ParseStreamHostPort(directive, value);
+        if (host == "*" || value.Contains('$') || Uri.CheckHostName(host) == UriHostNameType.Unknown)
+        {
+            throw ConfigException.InvalidValue(directive, value);
+        }
+
+        return (host, port);
     }
 
     private static (string Host, int Port) ParseStreamHostPort(Directive directive, string value)

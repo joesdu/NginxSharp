@@ -227,6 +227,8 @@ public sealed class VariableRegistry
             ["document_root"] = ctx => ctx.DocumentRoot ?? Modules.StaticFiles.StaticFileHandler.DocumentRoot(ctx),
             ["realpath_root"] = ctx => ctx.DocumentRoot ?? Modules.StaticFiles.StaticFileHandler.DocumentRoot(ctx),
             ["request_filename"] = ctx => ctx.RequestFilename ?? Modules.StaticFiles.StaticFileHandler.MapPath(ctx, ctx.Uri),
+            ["fastcgi_script_name"] = ctx => ctx.Uri,
+            ["fastcgi_path_info"] = _ => "",
             ["proxy_host"] = ctx => ctx.ProxyHost,
             ["proxy_port"] = ctx => ctx.ProxyPort,
             ["proxy_add_x_forwarded_for"] = ctx => ctx.Header("X-Forwarded-For") is { Length: > 0 } xff ? $"{xff}, {ctx.RemoteAddress}" : ctx.RemoteAddress.ToString(),

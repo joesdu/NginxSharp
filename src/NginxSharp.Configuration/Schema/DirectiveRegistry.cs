@@ -19,6 +19,7 @@ public enum DirectiveContext
     MailServer = 1 << 10,
     Stream = 1 << 11,
     StreamServer = 1 << 12,
+    StreamUpstream = 1 << 13,
     Any = int.MaxValue,
 }
 
@@ -164,7 +165,7 @@ public static class DirectiveRegistry
         Block("server", H, 0, 0);
         Block("location", S | L, 1, 2);
         Block("types", HSL, 0, 0, raw: true);
-        Block("upstream", H, 1, 1);
+        Block("upstream", H | ST, 1, 1);
         Block("map", H, 2, 2, raw: true);
         Block("geo", H, 1, 2, raw: true);
         Block("split_clients", H, 2, 2, raw: true, support: DirectiveSupport.Unsupported);
@@ -316,8 +317,8 @@ public static class DirectiveRegistry
         NoOpFlag("ssl", H | S);
 
         // upstream
-        Add("server", U, 1, More, repeat: true);
-        Add("least_conn", U, 0, 0);
+        Add("server", U | DirectiveContext.StreamUpstream, 1, More, repeat: true);
+        Add("least_conn", U | DirectiveContext.StreamUpstream, 0, 0);
         Add("ip_hash", U, 0, 0);
         Add("hash", U, 1, 2);
         Add("random", U, 0, 2);
@@ -372,7 +373,8 @@ public static class DirectiveRegistry
         Add("proxy_cache_bypass", HSL, 1, More, repeat: true);
         Add("proxy_no_cache", HSL, 1, More, repeat: true);
         Unsupported("proxy_cache_use_stale", HSL, 1, More);
-        Unsupported("proxy_cache_lock", HSL, 1, 1);
+        Flag("proxy_cache_lock", HSL);
+        Add("proxy_cache_lock_timeout", HSL, 1, 1);
         Unsupported("proxy_cache_methods", HSL, 1, More);
         Unsupported("proxy_cache_min_uses", HSL, 1, 1);
         Unsupported("proxy_cache_revalidate", HSL, 1, 1);
@@ -390,12 +392,12 @@ public static class DirectiveRegistry
         Add("real_ip_header", HSL, 1, 1);
         Add("set_real_ip_from", HSL, 1, 1, repeat: true);
         Flag("real_ip_recursive", HSL);
-        Unsupported("fastcgi_pass", L | LIF, 1, 1);
-        Unsupported("fastcgi_param", HSL, 2, 3);
-        Unsupported("fastcgi_read_timeout", HSL, 1, 1);
-        Unsupported("uwsgi_pass", L | LIF, 1, 1);
-        Unsupported("uwsgi_param", HSL, 2, 3);
-        Unsupported("uwsgi_read_timeout", HSL, 1, 1);
+        Add("fastcgi_pass", L | LIF, 1, 1);
+        Add("fastcgi_param", HSL, 2, 3, repeat: true);
+        Add("fastcgi_read_timeout", HSL, 1, 1);
+        Add("uwsgi_pass", L | LIF, 1, 1);
+        Add("uwsgi_param", HSL, 2, 3, repeat: true);
+        Add("uwsgi_read_timeout", HSL, 1, 1);
         Unsupported("scgi_pass", L | LIF, 1, 1);
         Add("grpc_pass", L | LIF, 1, 1);
         Add("grpc_set_header", HSL, 2, 2, repeat: true);

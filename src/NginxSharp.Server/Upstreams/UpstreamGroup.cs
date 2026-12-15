@@ -151,6 +151,22 @@ public sealed class UpstreamGroup
         return peer;
     }
 
+    /// <summary>Selects a peer for a stream connection without HTTP request context.</summary>
+    internal UpstreamPeer? SelectStream(IReadOnlySet<UpstreamPeer>? tried = null)
+    {
+        long now = Stopwatch.GetTimestamp();
+        bool Usable(UpstreamPeer p) => tried?.Contains(p) != true && p.IsAvailable(now, PeerCount == 1);
+        UpstreamPeer? Pick(UpstreamPeer[] peers) => Balancer == BalancerKind.LeastConn
+            ? LeastConn(peers, Usable, now) : RoundRobin(peers, Usable, now);
+
+        lock (_lock)
+        {
+            UpstreamPeer? peer = Pick(_primary) ?? Pick(_backup);
+            peer?.Acquire();
+            return peer;
+        }
+    }
+
     private UpstreamPeer? Select(UpstreamPeer[] peers, RequestContext ctx, IReadOnlySet<UpstreamPeer> tried, long now, bool single)
     {
         if (peers.Length == 0)
@@ -308,7 +324,7 @@ public sealed class UpstreamGroup
             }
         }
 
-        return ties.Count > 1 ? RoundRobin(ties, _ => true, now) : best;
+        return RoundRobin(ties, _ => true, now);
     }
 
     private static UpstreamPeer ByWeight(UpstreamPeer[] peers, uint hash)

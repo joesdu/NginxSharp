@@ -173,6 +173,7 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             AccessLogs = ParseAccessLogs(scope),
             Proxy = ParseProxy(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
             Grpc = ParseGrpc(scope, own, effectiveKind, ifParent?.Pattern ?? pattern, ifParent),
+            Cgi = ParseCgi(scope, own, ifParent),
             ProxyCache = ParseProxyCache(scope),
             ServerTokens = scope.String("server_tokens") ?? "on",
             Etag = scope.Flag("etag", true),
@@ -192,6 +193,11 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             ChunkedTransferEncoding = scope.Flag("chunked_transfer_encoding", true),
             SendTimeout = scope.Get("send_timeout") is { } st ? NginxValues.ParseTime(st) : TimeSpan.FromSeconds(60),
         };
+        if (loc.Cgi is not null && (loc.Proxy is not null || loc.Grpc is not null || loc.StubStatus || loc.PrometheusMetrics))
+        {
+            throw new ConfigException("CGI conflicts with another content handler", scope.Get(loc.Cgi.Protocol + "_pass")!);
+        }
+
         if (loc.PrometheusMetrics && (loc.StubStatus || loc.Proxy is not null || loc.Grpc is not null))
         {
             throw new ConfigException("\"prometheus_metrics\" conflicts with another content handler", scope.Get("prometheus_metrics")!);

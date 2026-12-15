@@ -13,7 +13,7 @@ public static class ConfigValidator
         name is "proxy_no_cache" or
             "ssl_client_certificate" or "ssl_trusted_certificate" or "ssl_verify_client" or "ssl_verify_depth" or
             "auth_request" or "auth_request_set" or "secure_link" or "secure_link_md5" or
-            "stream" or "fastcgi_pass" or "uwsgi_pass" or "scgi_pass" or
+            "scgi_pass" or
             "stub_status" or "mirror" or "http3" or "quic_retry";
 
     private static void ValidateBlock(ConfigBlock block, DirectiveContext context, List<ConfigDiagnostic> diagnostics)
@@ -81,6 +81,7 @@ public static class ConfigValidator
                 "server" when context == DirectiveContext.Stream => DirectiveContext.StreamServer,
                 "server" => DirectiveContext.Server,
                 "location" => DirectiveContext.Location,
+                "upstream" when context == DirectiveContext.Stream => DirectiveContext.StreamUpstream,
                 "upstream" => DirectiveContext.Upstream,
                 "limit_except" => DirectiveContext.LimitExcept,
                 "if" when context == DirectiveContext.Server => DirectiveContext.ServerIf,
