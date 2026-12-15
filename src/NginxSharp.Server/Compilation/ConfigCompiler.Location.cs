@@ -153,6 +153,7 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             RecursiveErrorPages = scope.Flag("recursive_error_pages", false),
             Internal = own.First("internal") is not null || (ifParent?.Internal ?? false),
             StubStatus = ParseStubStatus(scope),
+            PrometheusMetrics = own.First("prometheus_metrics") is not null || ifParent?.PrometheusMetrics == true,
             Types = ResolveTypes(scope),
             DefaultType = scope.String("default_type") ?? "text/plain",
             ClientMaxBodySize = scope.Get("client_max_body_size") is { } cmbs ? NginxValues.ParseSize(cmbs) : 1024 * 1024,
@@ -191,6 +192,11 @@ with(StringComparer.Ordinal),         "GET", "HEAD", "POST", "PUT", "DELETE", "M
             ChunkedTransferEncoding = scope.Flag("chunked_transfer_encoding", true),
             SendTimeout = scope.Get("send_timeout") is { } st ? NginxValues.ParseTime(st) : TimeSpan.FromSeconds(60),
         };
+        if (loc.PrometheusMetrics && (loc.StubStatus || loc.Proxy is not null || loc.Grpc is not null))
+        {
+            throw new ConfigException("\"prometheus_metrics\" conflicts with another content handler", scope.Get("prometheus_metrics")!);
+        }
+
         return loc;
     }
 

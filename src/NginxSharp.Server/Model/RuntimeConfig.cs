@@ -1,8 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Configuration;
 using NginxSharp.Server.Logging;
-using NginxSharp.Server.Mail;
-using NginxSharp.Server.Hosting;
 using NginxSharp.Server.Routing;
 using NginxSharp.Server.Upstreams;
 using NginxSharp.Server.Util;
@@ -17,6 +15,28 @@ public sealed class HttpConfig
     public required IReadOnlyList<ListenGroup> ListenGroups { get; init; }
 
     public required IReadOnlyDictionary<string, UpstreamGroup> Upstreams { get; init; }
+
+    internal IReadOnlyDictionary<string, Modules.RateZone> RateZones { get; init; } = new Dictionary<string, Modules.RateZone>();
+    internal IReadOnlyDictionary<string, Modules.ConnectionZone> ConnectionZones { get; init; } = new Dictionary<string, Modules.ConnectionZone>();
+
+    internal void InheritLimits(HttpConfig previous)
+    {
+        foreach ((string name, Modules.RateZone zone) in RateZones)
+        {
+            if (previous.RateZones.TryGetValue(name, out Modules.RateZone? old))
+            {
+                zone.Inherit(old);
+            }
+        }
+
+        foreach ((string name, Modules.ConnectionZone zone) in ConnectionZones)
+        {
+            if (previous.ConnectionZones.TryGetValue(name, out Modules.ConnectionZone? old))
+            {
+                zone.Inherit(old);
+            }
+        }
+    }
 
     public TimeSpan KeepAliveTimeout { get; init; } = TimeSpan.FromSeconds(75);
 

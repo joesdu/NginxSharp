@@ -54,6 +54,57 @@ public sealed class IntegrationTests(TestContext testContext)
     }
 
     [TestMethod]
+    public async Task PrometheusIsOptInAccessControlledAndSurvivesReload()
+    {
+        int port = TestConfig.FreePort();
+        await using RunningServer server = await RunningServer.StartAsync($$"""
+            events {} http {
+                limit_req_zone $binary_remote_addr zone=login:32k rate=1r/m;
+                server {
+                    listen 127.0.0.1:{{port}};
+                    location = /stats { prometheus_metrics; allow 127.0.0.1; deny all; }
+                    location = /private { prometheus_metrics; deny all; }
+                    location = /login { limit_req zone=login; deny all; }
+                }
+            }
+            """);
+        using HttpClient client = RunningServer.Client(port);
+        using HttpResponseMessage missing = await client.GetAsync("/metrics", Token);
+        Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
+        using HttpResponseMessage denied = await client.GetAsync("/private", Token);
+        Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+        using HttpResponseMessage first = await client.GetAsync("/login", Token);
+        using HttpResponseMessage limited = await client.GetAsync("/login", Token);
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, limited.StatusCode);
+        Assert.IsNull(await server.Host.ReloadAsync());
+        using HttpResponseMessage scrape = await client.GetAsync("/stats", Token);
+        Assert.AreEqual("text/plain; version=0.0.4; charset=utf-8", scrape.Content.Headers.ContentType!.ToString());
+        Assert.IsTrue(scrape.Headers.CacheControl!.NoStore);
+        string text = await scrape.Content.ReadAsStringAsync(Token);
+        Assert.Contains("# TYPE nginxsharp_http_requests_total counter\nnginxsharp_http_requests_total 5\n", text, StringComparison.Ordinal);
+        Assert.Contains("nginxsharp_limit_req_rejected_total 1\n", text, StringComparison.Ordinal);
+        Assert.Contains("nginxsharp_http_responses_total{status=\"4xx\"} 3\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/login", text, StringComparison.Ordinal);
+        using var head = new HttpRequestMessage(HttpMethod.Head, "/stats");
+        using HttpResponseMessage headers = await client.SendAsync(head, Token);
+        Assert.AreEqual(HttpStatusCode.OK, headers.StatusCode);
+        Assert.IsEmpty(await headers.Content.ReadAsByteArrayAsync(Token));
+        using HttpResponseMessage post = await client.PostAsync("/stats", null, Token);
+        Assert.AreEqual(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+    }
+
+    [TestMethod]
+    [DataRow("stub_status;")]
+    [DataRow("proxy_pass http://127.0.0.1:8081;")]
+    [DataRow("prometheus_metrics;")]
+    public void RejectsConflictingMetricsHandlers(string other)
+    {
+        using var dir = new TempDir();
+        _ = Assert.ThrowsExactly<NginxSharp.Configuration.ConfigException>(() => TestConfig.Compile(
+            $$"""events {} http { server { location / { prometheus_metrics; {{other}} } } }""", dir));
+    }
+
+    [TestMethod]
     public async Task ActiveHealthCheckMarksFailedPeerUnavailable()
     {
         int front = TestConfig.FreePort();

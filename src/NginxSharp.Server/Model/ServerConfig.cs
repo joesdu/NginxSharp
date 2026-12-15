@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using NginxSharp.Server.Modules.Rewrite;
@@ -37,8 +38,26 @@ public enum ClientCertificatePolicy
     Required,
 }
 
+internal sealed record TlsHandshakePolicy(bool AllowResume, CipherSuitesPolicy? Ciphers)
+{
+    public void Apply(SslServerAuthenticationOptions options)
+    {
+        options.AllowTlsResume = AllowResume;
+        if (Ciphers is not null)
+        {
+            options.CipherSuitesPolicy = Ciphers;
+        }
+    }
+
+    public bool Matches(TlsHandshakePolicy other) => AllowResume == other.AllowResume &&
+        (ReferenceEquals(Ciphers, other.Ciphers) || OperatingSystem.IsLinux() && Ciphers is not null && other.Ciphers is not null &&
+            Ciphers.AllowedCipherSuites.SequenceEqual(other.Ciphers.AllowedCipherSuites));
+}
+
 public sealed record TlsSettings(X509Certificate2[] Certificates, SslProtocols Protocols)
 {
+    internal TlsHandshakePolicy Handshake { get; init; } = new(true, null);
+
     public ClientCertificatePolicy ClientCertificate { get; init; }
 
     public X509Certificate2[] ClientAuthorities { get; init; } = [];

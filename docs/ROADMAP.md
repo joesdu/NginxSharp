@@ -26,10 +26,11 @@
 - [x] `proxy_buffering`、`proxy_request_buffering` 开关
 - [x] 代理响应缓冲：内存阈值、临时文件上限和目录（非完整 nginx 缓冲调度）
 - [x] `ssl_client_certificate`（mTLS，证书链验证）
-- [ ] `ssl_session_*`、`ssl_ciphers` 映射
+- [x] TLS provider mapping：`ssl_ciphers`（Linux/OpenSSL）、`ssl_session_tickets`、`ssl_session_cache`、`ssl_session_timeout`
+- [ ] 跨平台共享 TLS session cache 与完整 nginx cipher-string 语法
 - [x] 作为 Windows 服务 / systemd 运行（`Microsoft.Extensions.Hosting.WindowsServices`）
 - [x] 主动健康检查（有限 HTTP `health_check` 指令；状态为进程内）
-- [x] 指标端点（有限 `stub_status` 兼容输出；Prometheus 指标待完成）
+- [x] 指标端点（有限 `stub_status` 与 Prometheus 文本输出）
 
 ### M3：扩展模块
 - [x] `proxy_cache` / `proxy_cache_path`（有限进程内内存缓存；磁盘缓存和完整 nginx 策略待完成）

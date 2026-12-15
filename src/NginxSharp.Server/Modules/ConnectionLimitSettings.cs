@@ -8,116 +8,62 @@ internal sealed record ConnectionRule(ConnectionZone Zone, int Limit);
 
 internal sealed class ConnectionZone(string name, ComplexValue key, long size)
 {
-    private sealed class Entry(string key, long cost)
+    private sealed class State
     {
-        public string Key { get; } = key;
-        public long Cost { get; } = cost;
-        public int Active { get; set; }
-        public LinkedListNode<Entry> Node { get; set; } = null!;
+        public Lock Gate { get; } = new();
+        public Dictionary<string, int> Active { get; } = [with(StringComparer.Ordinal)];
+        public long Used { get; set; }
     }
 
-    private readonly Dictionary<string, Entry> _entries = [with(StringComparer.Ordinal)];
-    private readonly LinkedList<Entry> _lru = new();
-    private long _used;
+    private State _state = new();
+    private (string Key, long Size) Definition => (key.Raw, size);
 
     public string Name => name;
-
     public ComplexValue Key => key;
+    public Lock Gate => _state.Gate;
 
-    public Lock Gate { get; } = new();
-
-    public bool CanAcquire(string key, int limit)
+    public void Inherit(ConnectionZone previous)
     {
-        if (key.Length == 0)
+        if (Definition == previous.Definition)
         {
-            return true;
+            _state = previous._state;
         }
-
-        return !_entries.TryGetValue(key, out Entry? entry) ? HasCapacity(Cost(key)) : entry.Active < limit;
     }
 
-    public void Acquire(string key)
+    public bool CanAcquire(string value, int limit) => value.Length == 0 ||
+        (_state.Active.TryGetValue(value, out int active) ? active < limit : _state.Used <= size - Cost(value));
+
+    public void Acquire(string value)
     {
-        if (key.Length == 0)
+        if (value.Length == 0)
         {
             return;
         }
 
-        if (_entries.TryGetValue(key, out Entry? existing))
+        if (!_state.Active.TryGetValue(value, out int active))
         {
-            existing.Active++;
-            Touch(existing);
-            return;
+            _state.Used += Cost(value);
         }
 
-        long cost = Cost(key);
-        EvictUntil(cost);
-        var entry = new Entry(key, cost) { Active = 1 };
-        entry.Node = _lru.AddFirst(entry);
-        _entries.Add(key, entry);
-        _used += cost;
+        _state.Active[value] = active + 1;
     }
 
-    public void Release(string key)
+    public void Release(string value)
     {
-        if (key.Length == 0 || !_entries.TryGetValue(key, out Entry? entry))
+        if (!_state.Active.TryGetValue(value, out int active))
         {
             return;
         }
 
-        entry.Active = Math.Max(0, entry.Active - 1);
-        Touch(entry);
-    }
-
-    private bool HasCapacity(long cost)
-    {
-        if (cost > size)
+        if (active == 1)
         {
-            return false;
+            _ = _state.Active.Remove(value);
+            _state.Used -= Cost(value);
         }
-
-        long available = _used;
-        for (LinkedListNode<Entry>? node = _lru.Last; node is not null; node = node.Previous)
+        else
         {
-            if (node.Value.Active == 0)
-            {
-                available -= node.Value.Cost;
-            }
-
-            if (available + cost <= size)
-            {
-                return true;
-            }
+            _state.Active[value] = active - 1;
         }
-
-        return available + cost <= size;
-    }
-
-    private void EvictUntil(long cost)
-    {
-        while (_used + cost > size)
-        {
-            LinkedListNode<Entry>? node = _lru.Last;
-            while (node is not null && node.Value.Active != 0)
-            {
-                node = node.Previous;
-            }
-
-            if (node is null)
-            {
-                break;
-            }
-
-            _ = _entries.Remove(node.Value.Key);
-            _lru.Remove(node);
-            _used -= node.Value.Cost;
-        }
-    }
-
-    private void Touch(Entry entry)
-    {
-        _lru.Remove(entry.Node);
-        entry.Node = _lru.AddFirst(entry);
     }
 
     private static long Cost(string value) => 128L + 2L * value.Length;
@@ -142,6 +88,11 @@ internal sealed class ConnectionLimitSettings(ConnectionRule[] rules, int status
             }
 
             keys[i] = key;
+        }
+
+        if (keys.All(string.IsNullOrEmpty))
+        {
+            return true;
         }
 
         int held = 0;

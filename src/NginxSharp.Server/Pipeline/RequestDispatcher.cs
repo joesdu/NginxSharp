@@ -17,6 +17,8 @@ namespace NginxSharp.Server.Pipeline;
 /// <summary>Holds the active configuration generation; swapped atomically on reload.</summary>
 public sealed class ConfigHolder(RuntimeConfig initial)
 {
+    internal StatusMetrics Metrics { get; } = new();
+
     public RuntimeConfig Current
     {
         get => Volatile.Read(ref field);
@@ -33,7 +35,6 @@ public sealed class RequestDispatcher(ConfigHolder holder)
     {
         RuntimeConfig config = holder.Current;
         var ctx = new RequestContext(http, config) { Method = http.Request.Method };
-        StatusMetrics.BeginRequest();
         var body = new ResponseBodyStream(http.Response.Body, ctx);
         http.Response.Body = body;
         ctx.Body = body;
@@ -43,6 +44,7 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             return Task.CompletedTask;
         }, ctx);
 
+        holder.Metrics.BeginRequest();
         try
         {
             ListenGroup? group = http.Connection.LocalIpAddress is null
@@ -124,21 +126,24 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
             {
             }
-
-            if (ctx.Status == 0)
+            finally
             {
-                ctx.Status = http.Response.StatusCode;
+                ctx.ConnectionLease?.Dispose();
+                ctx.ConnectionLease = null;
+                if (ctx.Status == 0)
+                {
+                    ctx.Status = http.Response.StatusCode;
+                }
+
+                if (ctx.Aborted && ctx.Status == 200 && !http.Response.HasStarted)
+                {
+                    ctx.Status = 499;
+                }
+
+                holder.Metrics.EndRequest(ctx);
             }
 
-            if (ctx.Aborted && ctx.Status is 200 or 0 && !http.Response.HasStarted)
-            {
-                ctx.Status = 499;
-            }
-
-            ctx.ConnectionLease?.Dispose();
-            ctx.ConnectionLease = null;
             WriteAccessLog(ctx);
-            StatusMetrics.EndRequest();
         }
     }
 
@@ -326,9 +331,9 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             }
         }
 
-        if (ctx.Location.StubStatus)
+        if (ctx.Location.StubStatus || ctx.Location.PrometheusMetrics)
         {
-            return await StubStatusAsync(ctx);
+            return await StatusAsync(ctx);
         }
 
         if (ctx.Location.Grpc is { } grpc)
@@ -341,11 +346,22 @@ public sealed class RequestDispatcher(ConfigHolder holder)
             : await StaticFileHandler.HandleAsync(ctx);
     }
 
-    private static async Task<PhaseResult> StubStatusAsync(RequestContext ctx)
+    private async Task<PhaseResult> StatusAsync(RequestContext ctx)
     {
-        byte[] body = System.Text.Encoding.ASCII.GetBytes(StatusMetrics.Render());
+        bool prometheus = ctx.Location.PrometheusMetrics;
+        if (prometheus && ctx.Method is not ("GET" or "HEAD"))
+        {
+            ctx.Response.Headers.Allow = "GET, HEAD";
+            return new Finish(StatusCodes.Status405MethodNotAllowed);
+        }
+
+        byte[] body = System.Text.Encoding.UTF8.GetBytes(prometheus ? holder.Metrics.RenderPrometheus() : holder.Metrics.Render());
         ctx.Status = ctx.Response.StatusCode = StatusCodes.Status200OK;
-        ctx.Response.ContentType = "text/plain";
+        ctx.Response.ContentType = prometheus ? "text/plain; version=0.0.4; charset=utf-8" : "text/plain";
+        if (prometheus)
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+        }
         ctx.Response.ContentLength = body.Length;
         if (ctx.Method != "HEAD")
         {

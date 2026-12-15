@@ -92,6 +92,11 @@ public sealed class NginxHost : IAsyncDisposable
                 next.ErrorLog.Log(d.Level, d.Location.Line > 0 ? $"{d.Message} in {d.Location}" : d.Message);
             }
 
+            if (old.Http is { } previous)
+            {
+                next.Http?.InheritLimits(previous);
+            }
+
             List<Binding> bindings = ComputeBindings(next);
             if (bindings.SequenceEqual(_bindings) &&
                 old.MailServers.Select(m => m.Endpoint).SequenceEqual(next.MailServers.Select(m => m.Endpoint)) &&
@@ -353,6 +358,17 @@ public sealed class NginxHost : IAsyncDisposable
                         _ = listen.UseHttps(new HttpsConnectionAdapterOptions
                         {
                             SslProtocols = binding.Protocols,
+                            OnAuthenticate = binding.Http3 ? null : (connection, options) =>
+                            {
+                                ListenGroup? group = FindGroup(Current.Http!, connection.LocalEndPoint, binding);
+                                TlsSettings? tls = group?.DefaultServer.Tls ?? group?.Servers.Select(s => s.Tls).FirstOrDefault(t => t is not null);
+                                if (tls is null)
+                                {
+                                    throw new AuthenticationException("no TLS policy for this listener");
+                                }
+
+                                tls.Handshake.Apply(options);
+                            },
                             // Host routing can select different trust roots on a shared TLS listener.
                             // Enforce the selected policy before rewrite, including on reused connections.
                             ClientCertificateMode = binding.RequestClientCertificate ? ClientCertificateMode.AllowCertificate : ClientCertificateMode.NoCertificate,

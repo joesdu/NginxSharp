@@ -188,6 +188,7 @@ http {
         limit_conn_status 429;
         limit_rate 512k;
         location = /nginx_status { stub_status; }
+        location = /metrics { prometheus_metrics; allow 127.0.0.1; deny all; }
     }
 }
 ```
@@ -205,7 +206,7 @@ server {
 }
 ```
 
-先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。`stub_status` 是 nginx 风格文本输出，不是 Prometheus 指标；证书吊销检查和跨重载限流状态尚未实现。
+先用 `nginxsharp -p C:\sites\example -c conf\site.conf -t` 校验，再重载。`stub_status` 是 nginx 风格文本输出；Prometheus 端点使用显式 `prometheus_metrics;`，默认不暴露。TLS cipher 映射需要 Linux/OpenSSL；证书吊销检查尚未实现。
 
 ## 7. 边缘代理隔离验收（自 v0.1.1 起）
 

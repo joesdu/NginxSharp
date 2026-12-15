@@ -10,13 +10,29 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
 {
     private sealed record Entry(string Key, long Time, long Debt);
 
-    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = [with(StringComparer.Ordinal)];
-    private readonly LinkedList<Entry> _lru = new();
-    private long _used;
+    private sealed class State
+    {
+        public Lock Gate { get; } = new();
+        public Dictionary<string, LinkedListNode<Entry>> Entries { get; } = [with(StringComparer.Ordinal)];
+        public LinkedList<Entry> Lru { get; } = new();
+        public long Used { get; set; }
+    }
+
+    private State _state = new();
+    private (string Key, long Size, int Rate, int Period) Definition => (key.Raw, size, rate, period);
 
     public string Name => name;
     public ComplexValue Key => key;
-    public Lock Gate { get; } = new();
+    public Lock Gate => _state.Gate;
+
+    // Before publication only: keep the new generation's compiled variable getters.
+    public void Inherit(RateZone previous)
+    {
+        if (Definition == previous.Definition)
+        {
+            _state = previous._state;
+        }
+    }
 
     // One request costs a full period; each elapsed millisecond drains 'rate' units.
     // Keeping the fraction avoids drift for rates such as 1r/m.
@@ -28,7 +44,7 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
             return -1;
         }
 
-        if (_entries.TryGetValue(value, out LinkedListNode<Entry>? node))
+        if (_state.Entries.TryGetValue(value, out LinkedListNode<Entry>? node))
         {
             Entry entry = node.Value;
             long elapsed = now - entry.Time;
@@ -49,24 +65,24 @@ internal sealed class RateZone(string name, ComplexValue key, long size, int rat
 
     public void Commit(string value, long now, long debt)
     {
-        if (_entries.TryGetValue(value, out LinkedListNode<Entry>? node))
+        if (_state.Entries.TryGetValue(value, out LinkedListNode<Entry>? node))
         {
-            _lru.Remove(node);
+            _state.Lru.Remove(node);
             node.Value = new Entry(value, now, debt);
-            _lru.AddFirst(node);
+            _state.Lru.AddFirst(node);
             return;
         }
 
         long cost = Cost(value);
-        while (_used > size - cost && _lru.Last is { Value: var oldest })
+        while (_state.Used > size - cost && _state.Lru.Last is { Value: var oldest })
         {
-            _ = _entries.Remove(oldest.Key);
-            _lru.RemoveLast();
-            _used -= Cost(oldest.Key);
+            _ = _state.Entries.Remove(oldest.Key);
+            _state.Lru.RemoveLast();
+            _state.Used -= Cost(oldest.Key);
         }
 
-        _entries.Add(value, _lru.AddFirst(new Entry(value, now, debt)));
-        _used += cost;
+        _state.Entries.Add(value, _state.Lru.AddFirst(new Entry(value, now, debt)));
+        _state.Used += cost;
     }
 }
 
