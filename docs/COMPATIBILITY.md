@@ -22,7 +22,7 @@
 | 反向代理/upstream | 已实现 | URI 替换、头部、超时、WebSocket、重试和负载均衡。 |
 | HTTP/2、TLS、SNI | 已实现 | h2c prior knowledge、TLS HTTP/2 和 SNI。 |
 | TLS session/cipher controls | 部分实现 | `ssl_session_tickets`、`ssl_session_cache`、`ssl_session_timeout` 和 Linux/OpenSSL `ssl_ciphers` 映射到 Kestrel；共享 session cache、session timeout 和完整 cipher-string 语法不等价。 |
-| HTTP/3/QUIC | 部分实现 | 通过 `listen ... quic`；需要 TLS 1.3、QUIC 库和平台支持。`http3`/`quic_retry` 指令本身不支持。 |
+| HTTP/3/QUIC | 部分实现 | 通过 `listen ... quic`；Windows 包含 OpenSSL-backed MsQuic，Linux 使用平台 OpenSSL MsQuic；仍需要 TLS 1.3、QUIC 库和平台支持。`http3`/`quic_retry` 指令本身不支持。 |
 | 邮件代理 | 部分实现 | POP3、IMAP、SMTP 代理和 auth_http；不提供邮箱存储或 STARTTLS/STLS。 |
 | `proxy_buffering` / `proxy_request_buffering` | 部分实现 | 开关有效；`proxy_buffer_size` / `proxy_buffers` 限制响应内存阈值（最多 64 KiB），`proxy_max_temp_file_size` 限制响应暂存前缀（最多 1 MiB，0 禁止落盘），`proxy_temp_path` 仅支持单个静态目录。请求体缓冲独立。 |
 | `proxy_cache` | 部分实现 | 进程内内存缓存，仅公开 GET、200、定长响应；重载清空，不提供磁盘持久化。 |

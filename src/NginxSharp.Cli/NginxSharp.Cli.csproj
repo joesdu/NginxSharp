@@ -17,11 +17,25 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+    <PackageReference Include="Microsoft.Native.Quic.MsQuic.OpenSSL" Condition="'$(OS)' == 'Windows_NT'" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
     <Content Include="..\..\conf\**\*" LinkBase="conf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\html\**\*" LinkBase="html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <MsQuicOpenSslArch Condition="'$(RuntimeIdentifier)' == 'win-arm64' or '$(PlatformTarget)' == 'ARM64'">arm64</MsQuicOpenSslArch>
+    <MsQuicOpenSslArch Condition="'$(MsQuicOpenSslArch)' == ''">x64</MsQuicOpenSslArch>
+  </PropertyGroup>
+
+  <Target Name="CopyOpenSslMsQuicAfterBuild" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
+    <Copy SourceFiles="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)\build\native\bin\$(MsQuicOpenSslArch)\msquic.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyOpenSslMsQuicAfterPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
+    <Copy SourceFiles="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)\build\native\bin\$(MsQuicOpenSslArch)\msquic.dll" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
