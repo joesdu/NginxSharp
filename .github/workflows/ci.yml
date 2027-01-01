@@ -91,7 +91,7 @@ jobs:
           } else {
             tar -czf "$base.tar.gz" LICENSE -C artifacts/native nginxsharp conf html
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nginxsharp-${{ matrix.rid }}
           path: nginxsharp-${{ matrix.rid }}.*
